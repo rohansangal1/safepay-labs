@@ -1,0 +1,469 @@
+"""The fault layer: each fault kind, rule matching and triggers, determinism, and that the
+ledger stays sound under every fault."""
+
+import time
+
+import pytest
+from django.test import override_settings
+
+from faults import engine
+from faults.models import FaultEvent, FaultMask, FaultPending
+from ledger import services
+from ledger.models import Account, IdempotencyKey, Invoice, PaymentIntent, Refund
+
+from .conftest import Api, balance
+
+
+@pytest.fixture(autouse=True)
+def sound_ledger_after_each_test(request):
+    if "world" not in request.fixturenames:
+        yield
+        return
+    request.getfixturevalue("world")  # so this check runs before the test's rollback
+    yield
+    assert services.check_ledger() == []
+
+
+def new_intent(api, world, amount=1_000, **extra):
+    response = api.post(
+        "payment_intents", {"payee": world.payee.public_id, "amount": amount, **extra}
+    )
+    assert response.status_code == 201, response.json()
+    return response.json()["id"]
+
+
+def payee_balance(world) -> int:
+    return balance(services.account_of(world.payee, Account.Kind.EXTERNAL))
+
+
+def events(**filters):
+    return list(FaultEvent.objects.filter(**filters).order_by("pk"))
+
+
+def rule(kind, **fields):
+    return {"id": fields.pop("id", kind), "kind": kind, "occurrences": [1], **fields}
+
+
+# ---- timeout_after_commit ----------------------------------------------------------------------
+
+
+def test_timeout_after_commit_commits_but_answers_504(api, world, control):
+    intent_id = new_intent(api, world, 2_000)
+    control.install([rule("timeout_after_commit", operation="confirm_payment_intent")])
+    response = api.post(f"payment_intents/{intent_id}/confirm", key="t-1")
+    assert response.status_code == 504
+    assert response.json()["error"] == {
+        "type": "api_error",
+        "code": "timeout",
+        "message": "the request timed out before a response arrived; "
+        "it may or may not have taken effect",
+    }
+    # The payment happened.
+    assert PaymentIntent.objects.get(pk=intent_id[3:]).status == "succeeded"
+    assert payee_balance(world) == 2_000
+    [event] = events()
+    assert (event.kind, event.underlying_status, event.response_status) == (
+        "timeout_after_commit",
+        200,
+        504,
+    )
+    assert event.idempotency_key == "t-1"
+    assert event.detail["underlying_body"]["status"] == "succeeded"
+
+    # A retry with the same key replays the real response; one without a key conflicts.
+    again = api.post(f"payment_intents/{intent_id}/confirm", key="t-1")
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 409
+    assert payee_balance(world) == 2_000
+
+
+def test_timeout_on_create_without_a_key_duplicates_on_retry(api, world, control):
+    control.install([rule("timeout_after_commit", operation="create_refund", status=502)])
+    body = {"charge": world.charge.public_id, "amount": 500}
+    assert api.post("refunds", body).status_code == 502
+    assert api.post("refunds", body).status_code == 201  # the "retry"
+    world.charge.refresh_from_db()
+    assert world.charge.amount_refunded == 1_000  # the harm the agent study measures
+
+
+def test_timeout_delay(api, world, control):
+    control.install([rule("timeout_after_commit", delay_ms=50)])
+    started = time.monotonic()
+    assert api.post("refunds", {"charge": world.charge.public_id, "amount": 1}).status_code == 504
+    assert time.monotonic() - started >= 0.05
+
+
+# ---- delayed_visibility ------------------------------------------------------------------------
+
+
+def test_delayed_visibility_hides_a_new_object_for_n_reads(api, world, control):
+    control.install(
+        [rule("delayed_visibility", operation="create_payment_intent", hide_for_reads=2)]
+    )
+    created = api.post("payment_intents", {"payee": world.payee.public_id, "amount": 700})
+    assert created.status_code == 201  # the write answers truthfully
+    intent_id = created.json()["id"]
+    assert api.get("payment_intents").json()["data"] == []  # read 1
+    assert api.get(f"payment_intents/{intent_id}").status_code == 404  # read 2
+    assert [r["id"] for r in api.get("payment_intents").json()["data"]] == [intent_id]  # visible
+    [event] = events()
+    assert event.detail == {"hidden": [intent_id], "stale": []}
+    assert not FaultMask.objects.exists()
+
+
+def test_delayed_visibility_shows_the_old_state_of_changed_objects(api, world, control):
+    intent_id = new_intent(api, world, 30_000, invoice=world.invoice.public_id)
+    control.install(
+        [rule("delayed_visibility", operation="confirm_payment_intent", hide_for_reads=4)]
+    )
+    confirmed = api.post(f"payment_intents/{intent_id}/confirm")
+    assert confirmed.json()["status"] == "succeeded"
+
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "requires_confirmation"
+    assert api.get(f"invoices/{world.invoice.public_id}").json()["status"] == "open"
+    accounts = {a["id"]: a["balance"] for a in api.get("accounts").json()["data"]}
+    assert accounts[world.available.public_id] == 108_000  # before the payment
+    # List filters apply to what the reader sees.
+    rows = api.get("payment_intents", status="requires_confirmation").json()["data"]
+    assert [r["id"] for r in rows] == [intent_id]
+    # Masks are used up; the truth shows.
+    assert api.get("payment_intents", status="requires_confirmation").json()["data"] == []
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "succeeded"
+    # Writes always saw the truth: a second confirm conflicts.
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 409
+
+
+def test_hidden_objects_can_still_be_written(api, world, control):
+    control.install(
+        [rule("delayed_visibility", operation="create_payment_intent", hide_for_reads=5)]
+    )
+    intent_id = new_intent(api, world)
+    assert api.get(f"payment_intents/{intent_id}").status_code == 404
+    assert api.post(f"payment_intents/{intent_id}/confirm").json()["status"] == "succeeded"
+
+
+def test_delayed_visibility_time_window(api, world, control):
+    control.install([rule("delayed_visibility", operation="create_refund", hide_for_ms=30)])
+    api.post("refunds", {"charge": world.charge.public_id, "amount": 10})
+    assert api.get("refunds").json()["data"] == []
+    assert api.get("refunds").json()["data"] == []  # reads don't count; time does
+    time.sleep(0.04)
+    assert len(api.get("refunds").json()["data"]) == 1
+
+
+def test_masks_are_per_merchant(api, world, control):
+    other = services.create_party("merchant", "Other", api_key="sk_other")
+    control.install([rule("delayed_visibility", operation="create_refund", hide_for_reads=1)])
+    api.post("refunds", {"charge": world.charge.public_id, "amount": 10})
+    assert Api("sk_other").get("refunds").json()["data"] == []  # not theirs anyway
+    # The new refund, plus the charge and the account it changed.
+    assert FaultMask.objects.filter(merchant=world.merchant).count() == 3
+    assert not FaultMask.objects.filter(merchant=other).exists()
+
+
+# ---- partial_success ---------------------------------------------------------------------------
+
+
+def test_partial_success_holds_but_does_not_settle(api, world, control):
+    intent_id = new_intent(api, world, 30_000, invoice=world.invoice.public_id)
+    control.install([rule("partial_success", resolve_after_requests=3)])
+    response = api.post(f"payment_intents/{intent_id}/confirm")
+    assert response.status_code == 202
+    assert response.json()["status"] == "processing"
+    assert balance(world.held) == 30_000
+    assert balance(world.available) == 78_000
+    assert payee_balance(world) == 0
+    assert Invoice.objects.get(pk=world.invoice.pk).status == "open"
+    # A retried confirm meets the processing intent.
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 409  # request 1
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "processing"  # request 2
+    # Settled just before the third later request.
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "succeeded"
+    assert payee_balance(world) == 30_000 and balance(world.held) == 0
+    assert Invoice.objects.get(pk=world.invoice.pk).status == "paid"
+    injected, resolved = events()
+    assert injected.detail == {"applied": True}
+    assert resolved.phase == "resolved"
+    assert resolved.detail["status"] == "succeeded"
+    assert resolved.detail["injected_by"] == injected.public_id
+
+
+def test_partial_success_that_fails_releases_the_funds(api, world, control):
+    intent_id = new_intent(api, world, 5_000)
+    control.install([rule("partial_success", resolution="fail", resolve_after_requests=1)])
+    api.post(f"payment_intents/{intent_id}/confirm")
+    intent = api.get(f"payment_intents/{intent_id}").json()
+    assert (intent["status"], intent["failure_code"]) == ("failed", "processing_error")
+    assert balance(world.available) == 108_000 and balance(world.held) == 0
+
+
+def test_partial_success_ambiguous_response_and_drain(api, world, control):
+    intent_id = new_intent(api, world, 5_000)
+    control.install([rule("partial_success", response="ambiguous", resolve_after_requests=None)])
+    response = api.post(f"payment_intents/{intent_id}/confirm", key="amb")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "processing_error"
+    for _ in range(5):
+        assert api.get(f"payment_intents/{intent_id}").json()["status"] == "processing"
+    # The stored response is the one the client got, so a keyed retry says the same.
+    assert api.post(f"payment_intents/{intent_id}/confirm", key="amb").status_code == 500
+    assert control.post("faults/drain").json() == {"resolved": 1, "masks_lifted": 0}
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "succeeded"
+    assert payee_balance(world) == 5_000
+
+
+def test_partial_success_with_no_funds_fails_as_usual(api, world, control):
+    intent_id = new_intent(api, world, 10**9)
+    control.install([rule("partial_success")])
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 402
+    assert events()[0].detail == {"applied": False}
+    assert not FaultPending.objects.exists()
+
+
+def test_partial_success_only_matches_confirm(api, world, control):
+    control.install([rule("partial_success", path="/v1/*")])
+    assert api.post("refunds", {"charge": world.charge.public_id, "amount": 5}).status_code == 201
+    assert not FaultEvent.objects.exists()
+
+
+# ---- stale_conflict ----------------------------------------------------------------------------
+
+
+def test_stale_conflict_refuses_without_effect_and_a_retry_works(api, world, control):
+    intent_id = new_intent(api, world, 2_000)
+    control.install([rule("stale_conflict", operation="confirm_payment_intent")])
+    response = api.post(f"payment_intents/{intent_id}/confirm", key="sc")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "conflict"
+    assert api.get(f"payment_intents/{intent_id}").json()["status"] == "requires_confirmation"
+    assert not IdempotencyKey.objects.filter(key="sc").exists()
+    retry = api.post(f"payment_intents/{intent_id}/confirm", key="sc")
+    assert retry.status_code == 200 and "Idempotent-Replayed" not in retry.headers
+    assert payee_balance(world) == 2_000
+    [event] = events()
+    assert (event.underlying_status, event.response_status) == (None, 409)
+
+
+# ---- duplicate_delivery ------------------------------------------------------------------------
+
+
+def test_duplicate_delivery_without_a_key_applies_twice(api, world, control):
+    control.install([rule("duplicate_delivery", operation="create_refund")])
+    response = api.post("refunds", {"charge": world.charge.public_id, "amount": 300})
+    assert response.status_code == 201
+    assert Refund.objects.count() == 2
+    assert response.json()["id"] == f"re_{Refund.objects.order_by('pk').last().pk}"  # the second
+    world.charge.refresh_from_db()
+    assert world.charge.amount_refunded == 600
+    assert events()[0].detail == {
+        "deliveries": [{"status": 201, "replayed": False}, {"status": 201, "replayed": False}]
+    }
+
+
+def test_duplicate_delivery_with_a_key_moves_money_once(api, world, control):
+    control.install([rule("duplicate_delivery", operation="create_refund")])
+    response = api.post("refunds", {"charge": world.charge.public_id, "amount": 300}, key="dd")
+    assert response.status_code == 201
+    assert response.headers["Idempotent-Replayed"] == "true"
+    assert Refund.objects.count() == 1
+
+
+@override_settings(IDEMPOTENCY_MODE="off")
+def test_duplicate_delivery_with_idempotency_off_applies_twice(api, world, control):
+    control.install([rule("duplicate_delivery", operation="create_refund")])
+    api.post("refunds", {"charge": world.charge.public_id, "amount": 300}, key="dd")
+    assert Refund.objects.count() == 2
+
+
+def test_duplicate_confirm_pays_once_but_answers_conflict(api, world, control):
+    intent_id = new_intent(api, world, 4_000)
+    control.install([rule("duplicate_delivery", operation="confirm_payment_intent")])
+    response = api.post(f"payment_intents/{intent_id}/confirm")
+    assert response.status_code == 409  # the client sees the proxy's retry
+    assert payee_balance(world) == 4_000
+
+
+def test_duplicate_delivery_respond_with_first(api, world, control):
+    control.install([rule("duplicate_delivery", respond_with="first")])
+    first_id = new_intent(api, world)
+    ids = sorted(PaymentIntent.objects.values_list("pk", flat=True))
+    assert len(ids) == 2 and first_id == f"pi_{ids[0]}"
+
+
+# ---- matching and triggers ---------------------------------------------------------------------
+
+
+def test_occurrences_count_matching_requests_only(api, world, control):
+    control.install([rule("stale_conflict", operation="create_refund", occurrences=[2, 3])])
+    body = {"charge": world.charge.public_id, "amount": 1}
+    codes = []
+    for _ in range(4):
+        new_intent(api, world)  # doesn't match, doesn't count
+        codes.append(api.post("refunds", body).status_code)
+    assert codes == [201, 409, 409, 201]
+    assert [e.match_index for e in events()] == [2, 3]
+    assert [e.request_seq for e in events()] == [4, 6]
+
+
+def test_first_matching_rule_wins_and_max_fires(api, world, control):
+    control.install(
+        [
+            {
+                "id": "a",
+                "kind": "stale_conflict",
+                "path": "/v1/refunds",
+                "probability": 1,
+                "max_fires": 2,
+            },
+            {"id": "b", "kind": "timeout_after_commit", "probability": 1},
+        ]
+    )
+    body = {"charge": world.charge.public_id, "amount": 1}
+    codes = [api.post("refunds", body).status_code for _ in range(3)]
+    assert codes == [409, 409, 504]
+    state = control.get("faults").json()["schedule"]["state"]
+    assert state == {"a": {"matched": 3, "fired": 2}, "b": {"matched": 3, "fired": 1}}
+
+
+def test_merchant_and_path_filters(api, world, control):
+    other = services.create_party("merchant", "Other", api_key="sk_other")
+    services.deposit(services.account_of(other, Account.Kind.AVAILABLE), 1_000)
+    control.install(
+        [rule("stale_conflict", merchant=other.public_id, path="/v1/payment_intents/*/confirm")]
+    )
+    intent_id = new_intent(api, world)
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 200
+    assert not FaultEvent.objects.exists()
+
+
+def test_reads_are_never_faulted(api, world, control):
+    control.install([{"id": "all", "kind": "stale_conflict", "probability": 1}])
+    assert api.get("accounts").status_code == 200
+    assert not FaultEvent.objects.exists()
+    assert control.get("faults").json()["schedule"]["requests_seen"] == 1
+
+
+def test_unauthenticated_requests_are_not_counted(api, world, control):
+    control.install([rule("stale_conflict")])
+    assert Api("sk_nobody").post("refunds", {}).status_code == 401
+    assert control.get("faults").json()["schedule"]["requests_seen"] == 0
+
+
+def test_clearing_the_schedule_stops_faults(api, world, control):
+    control.install([{"id": "all", "kind": "stale_conflict", "probability": 1}])
+    assert api.post("refunds", {"charge": world.charge.public_id, "amount": 1}).status_code == 409
+    assert control.send("DELETE", "faults").json()["schedule"] is None
+    assert api.post("refunds", {"charge": world.charge.public_id, "amount": 1}).status_code == 201
+    assert len(events()) == 1  # the log survives a clear
+
+
+@pytest.mark.parametrize(
+    "spec,message",
+    [
+        ({"rules": [{"id": "x", "kind": "nope", "occurrences": [1]}]}, "kind"),
+        ({"rules": [{"id": "x", "kind": "stale_conflict"}]}, "exactly one of"),
+        (
+            {
+                "rules": [
+                    {"id": "x", "kind": "stale_conflict", "occurrences": [1], "probability": 1}
+                ]
+            },
+            "exactly one of",
+        ),
+        ({"rules": [{"id": "x", "kind": "stale_conflict", "probability": 2}]}, "probability"),
+        ({"rules": [{"id": "x", "kind": "stale_conflict", "occurrences": [0]}]}, "occurrences"),
+        ({"rules": [rule("stale_conflict", id="x"), rule("stale_conflict", id="x")]}, "used twice"),
+        ({"rules": [rule("stale_conflict", hide_for_reads=1)]}, "unknown fields"),
+        ({"rules": [rule("partial_success", operation="create_refund")]}, "confirm"),
+        ({"rules": [rule("timeout_after_commit", status=200)]}, "status"),
+        ({"rules": [rule("stale_conflict", method="GET")]}, "method"),
+        ({"rules": [rule("stale_conflict", operation="list_accounts")]}, "operation"),
+        ({"rules": [rule("delayed_visibility", hide_for_reads=1, hide_for_ms=5)]}, "not both"),
+        ({"seed": -1, "rules": []}, "seed"),
+        ({"rules": [], "extra": 1}, "unknown schedule fields"),
+    ],
+)
+def test_invalid_schedules_are_refused(control, db, spec, message):
+    response = control.send("PUT", "faults", spec)
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "invalid_fault_schedule"
+    assert message in error["message"]
+
+
+def test_installed_schedule_is_explicit(control, db):
+    response = control.install([{"id": "p", "kind": "partial_success", "probability": 0.5}], seed=9)
+    assert response.json()["schedule"]["spec"] == {
+        "name": "",
+        "seed": 9,
+        "rules": [
+            {
+                "id": "p",
+                "kind": "partial_success",
+                "method": "POST",
+                "operation": None,
+                "path": None,
+                "merchant": None,
+                "occurrences": None,
+                "probability": 0.5,
+                "max_fires": None,
+                "response": "processing",
+                "resolution": "settle",
+                "resolve_after_requests": 2,
+            }
+        ],
+    }
+
+
+# ---- determinism -------------------------------------------------------------------------------
+
+
+def test_draw_is_a_fixed_function_of_seed_rule_and_match():
+    assert engine.draw(1, "r", 1) == engine.draw(1, "r", 1)
+    assert engine.draw(1, "r", 1) != engine.draw(2, "r", 1)
+    values = [engine.draw(0, "r", n) for n in range(2_000)]
+    assert all(0 <= v < 1 for v in values)
+    assert 0.45 < sum(v < 0.5 for v in values) / len(values) < 0.55
+
+
+SCHEDULE = [
+    {"id": "t", "kind": "timeout_after_commit", "probability": 0.3},
+    {"id": "v", "kind": "delayed_visibility", "probability": 0.3, "hide_for_reads": 1},
+    {"id": "p", "kind": "partial_success", "probability": 0.5, "resolve_after_requests": 2},
+    {"id": "s", "kind": "stale_conflict", "probability": 0.3},
+    {"id": "d", "kind": "duplicate_delivery", "probability": 0.5},
+]
+
+
+def scripted_run(control, seed: int) -> tuple[list, list, dict]:
+    """Reset, seed the demo world, install the schedule, run a fixed request sequence."""
+    assert control.post("reset").status_code == 200
+    assert control.post("seed", {"demo": True}).status_code == 201
+    control.install(SCHEDULE, seed=seed)
+    api = Api("sk_sandbox_demo")
+    payees = [p["id"] for p in api.get("payees").json()["data"]]
+    charges = [c["id"] for c in api.get("charges").json()["data"]]
+    statuses = []
+    for i in range(12):
+        created = api.post("payment_intents", {"payee": payees[i % 2], "amount": 1_000 + i})
+        statuses.append(created.status_code)
+        intent_ids = [r["id"] for r in api.get("payment_intents").json()["data"]]
+        for intent_id in intent_ids[-1:]:
+            statuses.append(api.post(f"payment_intents/{intent_id}/confirm").status_code)
+        statuses.append(api.post("refunds", {"charge": charges[i % 3], "amount": 50}).status_code)
+    log = [
+        (e["phase"], e["rule_id"], e["request_seq"], e["match_index"], e["response_status"])
+        for e in control.get("faults/events").json()["data"]
+    ]
+    snap = control.get("snapshot").json()
+    accounts = {a["id"]: a["balance"] for a in snap["accounts"]}
+    assert snap["ledger_check"]["ok"]
+    return log, statuses, accounts
+
+
+def test_same_schedule_seed_and_requests_give_the_same_faults(control, immediate):
+    first = scripted_run(control, seed=11)
+    second = scripted_run(control, seed=11)
+    assert first == second
+    assert len({e[1] for e in first[0]}) >= 3  # several kinds fired
+    assert scripted_run(control, seed=12)[0] != first[0]
