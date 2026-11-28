@@ -10,6 +10,8 @@ import threading
 import pytest
 from django.db import connection
 
+from faults import engine
+from faults.models import FaultEvent
 from ledger import services
 from ledger.models import Account, PaymentIntent
 
@@ -107,4 +109,22 @@ def test_concurrent_partial_refunds_never_exceed_the_charge(committed_world):
     assert sum(1 for r in responses if r.status_code == 201) == 2
     w.charge.refresh_from_db()
     assert w.charge.amount_refunded == 6_000
+    assert services.check_ledger() == []
+
+
+def test_fault_counters_are_shared_by_concurrent_requests(committed_world):
+    """Rule counters live under a row lock, so concurrent requests are numbered once each and an
+    occurrence fires exactly once, whichever thread gets it."""
+    w = committed_world
+    engine.install(
+        {"seed": 1, "rules": [{"id": "s", "kind": "stale_conflict", "occurrences": [3, 5]}]}
+    )
+    responses = run_together(
+        lambda i: Api().post("refunds", {"charge": w.charge.public_id, "amount": 100})
+    )
+    assert sorted(r.status_code for r in responses) == [201] * (THREADS - 2) + [409] * 2
+    assert engine.current().requests_seen == THREADS
+    assert sorted(FaultEvent.objects.values_list("match_index", flat=True)) == [3, 5]
+    w.charge.refresh_from_db()
+    assert w.charge.amount_refunded == 100 * (THREADS - 2)
     assert services.check_ledger() == []

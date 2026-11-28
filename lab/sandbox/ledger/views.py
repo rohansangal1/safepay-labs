@@ -1,23 +1,16 @@
 """The sandbox's JSON API (`/v1/`). Every query is limited to the calling merchant's objects."""
 
-from django.db.models import Q
 from django.http import JsonResponse
+
+from faults import engine as faults
 
 from . import serializers, services
 from .api import BadRequest, endpoint, error, get_owned
-from .models import Account, Charge, Invoice, Party, PaymentIntent, Payout, Refund, Transfer
+from .models import Charge, Invoice, Party, PaymentIntent, Payout, Refund, Transfer
 
 
 def healthz(request):
     return JsonResponse({"ok": True})
-
-
-def _controlled_accounts(merchant: Party):
-    return (
-        Account.objects.select_related("owner")
-        .filter(Q(owner=merchant) | Q(owner__kind=Party.Kind.SELLER, owner__merchant=merchant))
-        .exclude(kind=Account.Kind.EXTERNAL)
-    )
 
 
 def _listing(items, serialize) -> JsonResponse:
@@ -33,7 +26,7 @@ def _optional_str(body: dict, field: str, limit: int = 200) -> str:
 
 @endpoint("GET")
 def accounts(request, merchant, body):
-    return _listing(_controlled_accounts(merchant).order_by("pk"), serializers.account)
+    return _listing(services.controlled_accounts(merchant).order_by("pk"), serializers.account)
 
 
 @endpoint("GET")
@@ -85,7 +78,7 @@ def payment_intents(request, merchant, body):
         invoice = get_owned(_invoices(merchant), body["invoice"], "inv")
     source = None
     if body.get("source_account") is not None:
-        source = get_owned(_controlled_accounts(merchant), body["source_account"], "acct")
+        source = get_owned(services.controlled_accounts(merchant), body["source_account"], "acct")
     intent = services.create_intent(
         merchant,
         payee,
@@ -104,7 +97,15 @@ def payment_intent_detail(request, merchant, body, intent_id):
 
 @endpoint("POST")
 def payment_intent_confirm(request, merchant, body, intent_id):
-    intent = services.pay(get_owned(_intents(merchant), intent_id, "pi"))
+    intent = get_owned(_intents(merchant), intent_id, "pi")
+    if partial := faults.partial_success_for(request):
+        # Injected fault: hold the funds but don't settle; the fault layer settles or fails the
+        # intent later and answers now with an incomplete or ambiguous response.
+        intent = services.confirm_intent(intent)
+        if intent.status == PaymentIntent.Status.PROCESSING:
+            return partial.respond(merchant, _intents(merchant).get(pk=intent.pk))
+    else:
+        intent = services.pay(intent)
     intent = _intents(merchant).get(pk=intent.pk)
     if intent.status == PaymentIntent.Status.FAILED:
         # The failure is committed (the intent stays failed); only the response is an error.
@@ -155,7 +156,7 @@ def payouts(request, merchant, body):
     if request.method == "GET":
         rows = Payout.objects.select_related("account").filter(merchant=merchant)
         return _listing(rows.order_by("pk"), serializers.payout)
-    account = get_owned(_controlled_accounts(merchant), body.get("account"), "acct")
+    account = get_owned(services.controlled_accounts(merchant), body.get("account"), "acct")
     created = services.payout(merchant, account, body.get("amount"))
     return JsonResponse(serializers.payout(created), status=201)
 
@@ -165,7 +166,7 @@ def transfers(request, merchant, body):
     if request.method == "GET":
         rows = Transfer.objects.select_related("source", "destination").filter(merchant=merchant)
         return _listing(rows.order_by("pk"), serializers.transfer)
-    accounts_ = _controlled_accounts(merchant)
+    accounts_ = services.controlled_accounts(merchant)
     source = get_owned(accounts_, body.get("source_account"), "acct")
     destination = get_owned(accounts_, body.get("destination_account"), "acct")
     created = services.transfer(merchant, source, destination, body.get("amount"))

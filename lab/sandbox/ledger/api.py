@@ -10,26 +10,18 @@ import json
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 
+from faults import engine as faults
+
+from .errors import error
 from .models import IdempotencyKey, Party
 from .services import LedgerError, NotFound
 
+__all__ = ["BadRequest", "endpoint", "error", "get_owned", "parse_id"]
+
 REPLAY_HEADER = "Idempotent-Replayed"
-
-
-def error(status: int, code: str, message: str, **extra) -> JsonResponse:
-    kind = "api_error" if status >= 500 else "invalid_request_error"
-    if status == 402:
-        kind = "payment_error"
-    if status == 401:
-        kind = "authentication_error"
-    if code.startswith("idempotency"):
-        kind = "idempotency_error"
-    return JsonResponse(
-        {"error": {"type": kind, "code": code, "message": message, **extra}}, status=status
-    )
 
 
 class BadRequest(LedgerError):
@@ -52,6 +44,9 @@ def merchant_for(request: HttpRequest) -> Party | None:
     header = request.headers.get("Authorization", "")
     scheme, _, key = header.partition(" ")
     if scheme != "Bearer" or not key:
+        return None
+    # The test-control token never authenticates a merchant, whatever the database holds.
+    if settings.CONTROL_TOKEN and key == settings.CONTROL_TOKEN:
         return None
     return Party.objects.filter(kind=Party.Kind.MERCHANT, api_key=key).first()
 
@@ -94,12 +89,16 @@ def endpoint(*methods: str):
     further effect; the same key with a different request is refused. The key row commits in the
     same transaction as the effect, so a concurrent duplicate waits on the unique index and then
     replays the first request's response.
+
+    Every authenticated request passes through the fault layer (`faults.engine.handle`), which sits
+    in front of idempotency like a network or proxy would. With no fault schedule installed it
+    passes requests straight through.
     """
 
     def decorate(view):
         @csrf_exempt
         @functools.wraps(view)
-        def wrapper(request: HttpRequest, **kwargs) -> JsonResponse:
+        def wrapper(request: HttpRequest, **kwargs) -> HttpResponse:
             if request.method not in methods:
                 return error(405, "method_not_allowed", f"{request.method} is not allowed here")
             merchant = merchant_for(request)
@@ -109,9 +108,13 @@ def endpoint(*methods: str):
                 body = body_of(request)
             except LedgerError as exc:
                 return error(exc.status, exc.code, str(exc))
-            if request.method != "POST":
-                return _run(view, request, merchant, body, kwargs)
-            return _idempotent(view, request, merchant, body, kwargs)
+
+            def inner() -> HttpResponse:
+                if request.method != "POST":
+                    return _run(view, request, merchant, body, kwargs)
+                return _idempotent(view, request, merchant, body, kwargs)
+
+            return faults.handle(request, merchant, view.__name__, inner)
 
         return wrapper
 
