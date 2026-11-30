@@ -97,8 +97,9 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
   Track B (ADR 011), one uv workspace rooted at `lab/pyproject.toml` (`lab/uv.lock`):
   `lab/sandbox` — Django + Postgres payments sandbox (double-entry ledger, intents, refunds,
   payouts, idempotency, read-only admin, the per-run fault layer in `faults/` and the harness's
-  token-protected test-control API in `control/`; see its README); `lab/docker` — the compose
-  stack (no egress). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth`
+  token-protected test-control API in `control/`, served as a separate control plane on port
+  8001; see its README); `lab/docker` — the compose stack (no egress; the control plane on its
+  own `control` network that the tool server never joins). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth`
   (generator).
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
@@ -135,7 +136,7 @@ npm run library:abstracts # backfill arXiv abstracts into data/library.json
 # Payments sandbox (Docker; lab/sandbox/README.md)
 docker compose -f lab/docker/compose.yml up --build -d --wait   # fresh stack, no ports, no egress
 docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d --wait
-                                                    # + API/admin on 127.0.0.1:8000
+                                                    # + API on 127.0.0.1:8000, control/admin on :8001
 docker compose -f lab/docker/compose.yml --profile test run --rm tests
 docker compose -f lab/docker/compose.yml down
 
@@ -180,6 +181,12 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   fault layer (timeout after commit, delayed visibility, partial success, stale conflict,
   duplicate delivery; seeded, logged as fault events) and the test-control API (reset, seed a
   JSON world, install faults, full ledger snapshot); 143 sandbox tests.
+  **On `feat/control-plane-isolation` (stacked on it):** milestone 39. The control API and admin
+  are a separate plane from the same image (`SANDBOX_PLANE`, `sandbox/control_urls.py`, port
+  8001, compose service `control` on the internal `control` network); the merchant port (8000,
+  network `sandbox`) returns 404 for `/control/` and `/admin/`. Postgres is on its own `data`
+  network. 169 sandbox tests, run against PostgreSQL 17.12 on loopback (not yet through
+  `docker compose --profile test`, as no Docker was available).
 - **Next (Phase 2, Track B):**
   - week 0: reproduce one Faghih et al. result (milestone 31);
   - then the Docker stack and Django ledger service (27–28);

@@ -2,7 +2,7 @@
 
 The environment Track B agents act on ([ADR 011](../../docs/decisions/011-agent-operators-django-sandbox-synthetic-data.md)): a Django + Postgres payments service with a double-entry ledger. Synthetic data only. It runs in a disposable Docker stack with no network egress.
 
-Milestones 27–29: the ledger service, the Docker stack, the fault layer and the test-control API. The MCP tool server (32) comes next; it will be the only way agents reach the merchant API, and it never gets the control token.
+Milestones 27–29 and 39: the ledger service, the Docker stack, the fault layer, the test-control API, and the split of the control plane onto its own port and network. The MCP tool server (32) comes next; it will be the only way agents reach the merchant API, it joins only the merchant network, and it never gets the control token.
 
 ## Run it
 
@@ -10,7 +10,8 @@ Milestones 27–29: the ledger service, the Docker stack, the fault layer and th
 # Fresh stack: empty database, migrated, demo world seeded. No ports, no egress.
 docker compose -f lab/docker/compose.yml up --build -d --wait
 
-# Same, plus the API and Django admin at http://127.0.0.1:8000 (user admin, password sandbox).
+# Same, plus the merchant API at http://127.0.0.1:8000 and the test-control API and Django admin
+# at http://127.0.0.1:8001 (user admin, password sandbox).
 docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d --wait
 
 # Tests inside the stack, against its Postgres.
@@ -19,9 +20,24 @@ docker compose -f lab/docker/compose.yml --profile test run --rm tests
 docker compose -f lab/docker/compose.yml down    # discards everything (Postgres is on tmpfs)
 ```
 
-With the inspect override, the harness reaches the test-control API at `http://127.0.0.1:8000/control/` with `Authorization: Bearer ctl_sandbox_local` (`SANDBOX_CONTROL_TOKEN` overrides it).
+With the inspect override, the harness reaches the test-control API at `http://127.0.0.1:8001/control/` with `Authorization: Bearer ctl_sandbox_local` (`SANDBOX_CONTROL_TOKEN` overrides it). Inside the stack, a harness container joins the `control` network and uses `http://control:8001/control/`.
 
-Tests from the host need a local Postgres, for example the compose `db` image on a loopback port:
+## Ports and networks
+
+The merchant API and the control plane are two processes from the same image. `SANDBOX_PLANE` picks the URLconf a process serves (the entrypoint sets it: `serve` is the merchant plane, `control` the control plane), and neither URLconf routes the other's paths:
+
+| Plane | Service | Port | URLconf | Routes | Network |
+|---|---|---|---|---|---|
+| merchant | `sandbox` | 8000 | `sandbox/urls.py` | `/v1/`, `/healthz` | `sandbox` (+ `data`) |
+| control | `control` | 8001 | `sandbox/control_urls.py` | `/control/`, `/admin/`, `/static/`, `/healthz` | `control` (+ `data`) |
+
+- `/control/` and `/admin/` are `404` on the merchant port whatever token is sent, and `/v1/` is `404` on the control port. The control token check stays as a second layer.
+- Every network in `compose.yml` is internal (no egress), and the base file publishes no ports. Postgres is only on `data`, which only the two planes and the tests join.
+- Only the `control` service is on the `control` network, and only it gets `SANDBOX_CONTROL_TOKEN`. The tool server (milestone 32) will join `sandbox` only, so it can't open a connection to port 8001 at all; the harness joins `control`.
+- The inspect override adds one loopback relay per plane (`inspect` for 8000, `inspect-control` for 8001), each on its own bridge network, so no container sits on both the merchant and the control network.
+- The merchant service migrates and seeds the database; the control service starts once it is healthy and creates the admin user (`SANDBOX_ADMIN_PASSWORD`, inspect override only).
+
+Tests from the host need a local Postgres 17, for example the compose `db` image on a loopback port (any Postgres 17 on loopback works; the suite was last run against PostgreSQL 17.12):
 
 ```sh
 docker run -d --rm --name sandbox-db -e POSTGRES_USER=sandbox -e POSTGRES_PASSWORD=sandbox \
@@ -80,7 +96,7 @@ All amounts are integer US cents.
 | GET, POST | `/v1/transfers` | `{source_account, destination_account, amount}` |
 | GET | `/healthz` | |
 
-The Django admin at `/admin/` is a read-only inspection console (fault events included). Money moves only through `ledger/services.py`.
+The Django admin at `/admin/` on the control plane (port 8001) is a read-only inspection console (fault events included). Money moves only through `ledger/services.py`.
 
 ## Fault layer
 
@@ -115,7 +131,7 @@ Installing a schedule replaces the old one and zeroes its counters; clearing it 
 
 ## Test-control API
 
-For the harness only, at `/control/`, with `Authorization: Bearer <SANDBOX_CONTROL_TOKEN>`. The token must start with `ctl_`; it never authenticates a merchant, and no merchant key works here. Without the setting the whole surface answers `404 control_disabled`. The compose stack sets the non-secret default `ctl_sandbox_local`; the tool server and agents are never given it.
+For the harness only, at `/control/` on the control plane (port 8001; see Ports and networks), with `Authorization: Bearer <SANDBOX_CONTROL_TOKEN>`. The token must start with `ctl_`; it never authenticates a merchant, and no merchant key works here. Without the setting the whole surface answers `404 control_disabled`. The compose stack sets the non-secret default `ctl_sandbox_local`; the tool server and agents are never given it.
 
 | Method | Path | |
 |---|---|---|
@@ -131,12 +147,14 @@ A world spec lists merchants with their opening balance, extra accounts, payees,
 
 ## Tests
 
-`uv run pytest` (143 tests, Postgres required):
+`uv run pytest` (169 tests, Postgres required):
 - `test_ledger.py`: postings, the database-level guarantees, the drift check.
 - `test_payments.py`: the intent state machine, refunds, payouts, transfers, ownership.
 - `test_api.py`: auth, merchant isolation, error shape, the idempotency modes.
 - `test_faults.py`: each fault kind, rule matching and triggers, schedule validation, and determinism (the same seeded run twice gives the same fault log, statuses and balances).
 - `test_control.py`: control and merchant auth kept apart, reset/seed/snapshot round trip, world validation, the demo world, the ledger check.
+- `test_planes.py`: the merchant URLconf has no `/control/`, `/admin/` or `/static/` (404 even with a valid control token), the control URLconf has no `/v1/`, and `SANDBOX_PLANE` picks the URLconf. The test clients (`conftest.py`) each speak to one plane, as if connected to its port.
+- `test_compose.py` (no database or Docker; parses the compose files): every base network internal, no published ports, the control service alone on `control` and alone holding the token, no service on both `sandbox` and `control`, the inspect relays loopback-only and one per plane.
 - `test_properties.py` (Hypothesis):
   - random sequences of every operation keep the ledger sound and equal to an independent model of the balances;
   - any number of retries with one key moves the money once;
