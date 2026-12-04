@@ -32,7 +32,7 @@ Vulnerability work stays confined to owned and locally run open-source software
 | Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built, with fault layer and test-control API (own port and network) |
 | Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | New |
 | Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | New |
-| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | New |
+| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | v0 built (worlds, tasks with expected end states, fault schedules, scripted solver, checker); tool manifests to do |
 | Isolation | Docker + compose, one fresh stack per run, egress allowlist | `lab/docker/` | Sandbox + Postgres built; tool server, runner, allowlist to do |
 | Analysis | Python (uv), pandas, seeded bootstrap | `analysis/` | Built, to extend |
 | Researcher portal | FastAPI gate + static portal, Neon Postgres | `portal/`, `api/`, `site/` | Built, ingest to do |
