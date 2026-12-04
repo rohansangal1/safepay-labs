@@ -16,7 +16,12 @@ dev = [
     "pytest-django>=4.9,<5",
     "pyyaml>=6,<7",
     "ruff>=0.7,<1",
+    # The synthetic generator, solver and checker (lab/synth), for tests/test_synth.py.
+    "safepay-synth",
 ]
+
+[tool.uv.sources]
+safepay-synth = { workspace = true }
 
 # A Django project run from source, not a package to build (same convention as analysis/).
 [tool.uv]

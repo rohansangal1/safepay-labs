@@ -99,8 +99,11 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
   payouts, idempotency, read-only admin, the per-run fault layer in `faults/` and the harness's
   token-protected test-control API in `control/`, served as a separate control plane on port
   8001; see its README); `lab/docker` — the compose stack (no egress; the control plane on its
-  own `control` network that the tool server never joins). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth`
-  (generator).
+  own `control` network that the tool server never joins); `lab/synth` — seeded, versioned generator
+  (standard library only) of worlds in the sandbox's seed format and tasks with expected ledger end
+  states, `must_not` harm conditions and fault schedules, plus a scripted solver and a checker (the
+  seed of the agent harm oracle); see its README. Planned: `lab/agents` (MCP tools, runner, agent
+  harm oracle).
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
   cluster bootstrap, and library exploratory analysis. Reads only; never writes into `data/`.
@@ -187,6 +190,16 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   network `sandbox`) returns 404 for `/control/` and `/admin/`. Postgres is on its own `data`
   network. 169 sandbox tests, run against PostgreSQL 17.12 on loopback (not yet through
   `docker compose --profile test`, as no Docker was available).
+  **On `feat/synth-generator` (stacked on it):** milestone 30, the synthetic generator v0
+  (`lab/synth`, a second uv workspace member): `python -m synth generate --seed N --out DIR`
+  writes world.json, tasks.json and manifest.json (sorted-key JSON, SHA-256 content hashes,
+  `GENERATOR_VERSION`, golden hashes pinned in its tests). Nine task kinds (pay invoice, batch,
+  partial/full refund, seller payout, transfer, and three refusals: already paid, insufficient
+  funds, refund exceeds charge). The scripted solver reaches every expected end state for 20 seeds,
+  with and without generated fault schedules, and the checker reports mismatches by ADR 011 harm
+  category; sandbox integration tests in `lab/sandbox/tests/test_synth.py` (the sandbox's dev group
+  depends on `safepay-synth`; its Dockerfile copies `lab/synth`). Run against PostgreSQL 16.15 on
+  loopback (no Postgres 17 or Docker was available).
 - **Next (Phase 2, Track B):**
   - week 0: reproduce one Faghih et al. result (milestone 31);
   - then the Docker stack and Django ledger service (27–28);

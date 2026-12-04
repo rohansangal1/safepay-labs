@@ -14,6 +14,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /lab
 COPY pyproject.toml uv.lock .python-version ./
 COPY sandbox/pyproject.toml sandbox/
+# The synthetic generator (lab/synth, standard library only) is a workspace member and a dev
+# dependency of the sandbox's tests (tests/test_synth.py), so its source is needed to sync.
+COPY synth/ synth/
 # Dependencies first, from the lockfile only, so code changes don't reinstall them. The dev group
 # stays in so the same image runs the tests.
 RUN cd sandbox && uv sync --locked

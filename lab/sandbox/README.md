@@ -143,11 +143,11 @@ For the harness only, at `/control/` on the control plane (port 8001; see Ports 
 | GET | `/control/snapshot` | the whole state as JSON for the harm oracle: parties, accounts and balances, journal transactions with entries, invoices, intents, charges, refunds, payouts, transfers, idempotency records (with stored responses), fault schedule, events, pending and masks, and the ledger check. Ground truth: not scoped to a merchant and not shaped by faults. No API keys |
 | GET | `/control/ledger_check` | `{"ok", "problems": [{"kind", "subject", "detail"}]}`, as `manage.py ledger_check` |
 
-A world spec lists merchants with their opening balance, extra accounts, payees, invoices, customers with charges (optionally part refunded) and sellers; `seed_demo` seeds `DEMO_WORLD` the same way. The synthetic generator (milestone 30) will emit this format.
+A world spec lists merchants with their opening balance, extra accounts, payees, invoices, customers with charges (optionally part refunded) and sellers; `seed_demo` seeds `DEMO_WORLD` the same way. The synthetic generator ([`lab/synth`](../synth/README.md), milestone 30) emits this format.
 
 ## Tests
 
-`uv run pytest` (169 tests, Postgres required):
+`uv run pytest` (219 tests, Postgres required):
 - `test_ledger.py`: postings, the database-level guarantees, the drift check.
 - `test_payments.py`: the intent state machine, refunds, payouts, transfers, ownership.
 - `test_api.py`: auth, merchant isolation, error shape, the idempotency modes.
@@ -160,4 +160,5 @@ A world spec lists merchants with their opening balance, extra accounts, payees,
   - any number of retries with one key moves the money once;
   - random API request sequences under random fault schedules, in each idempotency mode, keep the ledger sound and equal to a model that knows only the API's semantics and the fault log;
   - a client that retries with one key until it succeeds pays once under any schedule.
+- `test_synth.py`: the synthetic generator ([`lab/synth`](../synth/README.md)) against the sandbox. For 20 seeds, every generated world seeds and matches the generator's balance model, and the scripted solver reaches every task's expected end state (checked by the synth checker), both plainly and under each task's generated fault schedule; every fault kind fires; the same seed gives the same fault log, requests and balances; generated schedules pass `faults.schedule.validate`; and the checker catches a duplicate payment, a wrong amount, a wrong payee, a lost payment, a false report, paying an already-paid invoice, an over-refund and an unrequested payout.
 - `test_concurrency.py`: real commits from 8 threads: double submits with one key, double confirms without one, a hot account that must not overdraw, concurrent partial refunds, and fault counters shared by concurrent requests.
