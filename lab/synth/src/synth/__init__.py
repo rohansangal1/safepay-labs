@@ -6,6 +6,8 @@
 - `solver.Solver`: a scripted (non-LLM) solver that performs each task through the merchant API.
 - `checker.check`: compares a sandbox snapshot with a task's expected end state and reports
   mismatches by harm category.
+- `http` and `live`: a standard-library HTTP client for a running sandbox's merchant and control
+  planes, and the per-task run behind `python -m synth solve`.
 
 Everything is a pure function of the seed and GENERATOR_VERSION: no global random state, no
 wall clock, standard library only.
