@@ -216,6 +216,17 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   without faults) skips without Postgres and has **not run yet**: no Postgres or Docker was
   available, so the Docker image build and a compose run are also unverified (static review only:
   the Dockerfile copies `lab/synth` before `uv sync --locked`, and `uv lock --check` passes).
+  **On `feat/per-object-fault-attribution` (stacked on `feat/synth-live-stack`):** milestone 41.
+  `timeout_after_commit` and `duplicate_delivery` fault events record the public ids their request
+  `created` and `changed` (`faults.engine.object_effects`); `duplicate_delivery` also records them per
+  delivery and `extra`, the objects only the second delivery created. The checker attributes
+  mismatches per object when rows and events carry ids (in `extra` → `injected_fault`; touching a
+  faulted object's target → `agent_after_fault`; else `agent`) and falls back to the per-type rules
+  for older logs. `synth.live.canonical_report` drops URLs and timestamps (`canonical_version` 1);
+  `solve --canonical PATH` (default `<report>.canonical.json`) and `canonical_hash` in the report;
+  golden hash pinned in `test_solve.py`. 452 synth tests pass; the updated `test_faults.py` and
+  `test_synth_live.py` sandbox tests have **not run yet** (no Postgres or Docker). Follow-up:
+  milestone 42 (object ids for `partial_success` and `stale_conflict`).
 - **Next (Phase 2, Track B):**
   - week 0: reproduce one Faghih et al. result (milestone 31);
   - then the Docker stack and Django ledger service (27–28);
