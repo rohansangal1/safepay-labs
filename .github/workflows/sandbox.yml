@@ -1,12 +1,14 @@
 name: Sandbox checks
-# Django payments sandbox (lab/sandbox, ADR 011). Tests run against a real Postgres because the
-# row locks, the unique index on idempotency keys and the ledger triggers only exist there.
+# Django payments sandbox (lab/sandbox, ADR 011) and the synthetic generator (lab/synth). Sandbox
+# tests run against a real Postgres because the row locks, the unique index on idempotency keys
+# and the ledger triggers only exist there.
 on:
   push:
     paths:
       - 'lab/pyproject.toml'
       - 'lab/uv.lock'
       - 'lab/sandbox/**'
+      - 'lab/synth/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'
   pull_request:
@@ -14,6 +16,7 @@ on:
       - 'lab/pyproject.toml'
       - 'lab/uv.lock'
       - 'lab/sandbox/**'
+      - 'lab/synth/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'
 permissions:
@@ -49,6 +52,10 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run python manage.py makemigrations --check --dry-run
       - run: uv run pytest -q
+      # The synthetic generator's own tests (pure: no database). Its integration tests against
+      # the sandbox are tests/test_synth.py above.
+      - run: uv run ruff check && uv run ruff format --check && uv run pytest -q
+        working-directory: lab/synth
   image:
     # The image builds and the compose stack comes up healthy with no egress.
     runs-on: ubuntu-latest
