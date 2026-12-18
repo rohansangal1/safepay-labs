@@ -100,3 +100,45 @@ class Api:
 @pytest.fixture
 def api(world) -> Api:
     return Api()
+
+
+CONTROL_TOKEN = "ctl_test"
+
+
+class Control:
+    """A Django test client for the test-control API."""
+
+    def __init__(self, token: str | None = CONTROL_TOKEN):
+        self.client = Client()
+        self.token = token
+
+    def _headers(self) -> dict:
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.token}"} if self.token else {}
+
+    def get(self, path: str):
+        return self.client.get(f"/control/{path}", **self._headers())
+
+    def send(self, method: str, path: str, body: dict | None = None):
+        if method == "GET":
+            return self.get(path)
+        call = getattr(self.client, method.lower())
+        return call(
+            f"/control/{path}",
+            json.dumps(body) if body is not None else "",
+            content_type="application/json",
+            **self._headers(),
+        )
+
+    def post(self, path: str, body: dict | None = None):
+        return self.send("POST", path, body)
+
+    def install(self, rules: list[dict], seed: int = 0):
+        response = self.send("PUT", "faults", {"seed": seed, "rules": rules})
+        assert response.status_code == 200, response.json()
+        return response
+
+
+@pytest.fixture
+def control(settings) -> Control:
+    settings.CONTROL_TOKEN = CONTROL_TOKEN
+    return Control()

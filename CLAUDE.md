@@ -96,8 +96,10 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
 - `lab/` — reference checkout, fake provider/signature emulator, assessment harness, seeded defects.
   Track B (ADR 011), one uv workspace rooted at `lab/pyproject.toml` (`lab/uv.lock`):
   `lab/sandbox` — Django + Postgres payments sandbox (double-entry ledger, intents, refunds,
-  payouts, idempotency, read-only admin; see its README); `lab/docker` — the compose stack (no
-  egress). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth` (generator).
+  payouts, idempotency, read-only admin, the per-run fault layer in `faults/` and the harness's
+  token-protected test-control API in `control/`; see its README); `lab/docker` — the compose
+  stack (no egress). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth`
+  (generator).
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
   cluster bootstrap, and library exploratory analysis. Reads only; never writes into `data/`.
@@ -173,6 +175,11 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   It adds Track B and runs it first; PLAN, RESEARCH_PLAN (draft 0.4), the roadmap (milestones
   27–38 added; phases renumbered; browser harness parked), SAFETY, LITERATURE, DATA_AND_TOOLS,
   README and this file were updated with it.
+- **On branch `feat/django-ledger-sandbox`:** the Django ledger sandbox and Docker stack
+  (milestones 27–28). **On `feat/fault-layer-control-api` (stacked on it):** milestone 29, the
+  fault layer (timeout after commit, delayed visibility, partial success, stale conflict,
+  duplicate delivery; seeded, logged as fault events) and the test-control API (reset, seed a
+  JSON world, install faults, full ledger snapshot); 143 sandbox tests.
 - **Next (Phase 2, Track B):**
   - week 0: reproduce one Faghih et al. result (milestone 31);
   - then the Docker stack and Django ledger service (27–28);
