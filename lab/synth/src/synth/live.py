@@ -8,6 +8,13 @@ attributing each mismatch with the fault log (`synth.checker`).
 
 Same sequence as `lab/sandbox/tests/test_synth.py`, but over real sockets to the compose stack's
 two planes, so it also exercises the image, gunicorn, the plane split and the network path.
+
+The report says where the stack ran and carries the sandbox's wall-clock timestamps, so two runs
+never give the same bytes. `canonical_report` is the evidence form: the same report without the
+stack's URLs (hosts, ports) and without any timestamp field at any depth, with
+`canonical_version`; serialized with `serialize.dumps` it is byte-identical for runs that did the
+same thing, and `content_hash` of it (also stored in the full report as `canonical_hash`) is what
+an evidence record cites.
 """
 
 from collections.abc import Callable
@@ -20,6 +27,13 @@ from .solver import Solver, SolverError
 from .version import GENERATOR, GENERATOR_VERSION
 
 REPORT_VERSION = 1
+CANONICAL_VERSION = 1
+
+# Fields that hold wall-clock times, wherever they appear (fault events, and the API objects a
+# timeout_after_commit event's `underlying_body` carries).
+TIMESTAMP_KEYS = frozenset({"created_at", "updated_at", "installed_at", "expires_at"})
+# Top-level fields that say where the stack ran (host and port), not what happened on it.
+LOCATION_KEYS = frozenset({"api", "control"})
 
 
 @dataclass
@@ -114,7 +128,7 @@ def run(
         for m in r["check"]["mismatches"]:
             key = m.get("attribution", "unattributed")
             attribution[key] = attribution.get(key, 0) + 1
-    return {
+    report = {
         "report_version": REPORT_VERSION,
         "generator": GENERATOR,
         "generator_version": GENERATOR_VERSION,
@@ -136,3 +150,23 @@ def run(
         },
         "results": results,
     }
+    report["canonical_hash"] = content_hash(canonical_report(report))
+    return report
+
+
+def _untimed(obj):
+    if isinstance(obj, dict):
+        return {k: _untimed(v) for k, v in obj.items() if k not in TIMESTAMP_KEYS}
+    if isinstance(obj, list):
+        return [_untimed(v) for v in obj]
+    return obj
+
+
+def canonical_report(report: dict) -> dict:
+    """The report as evidence: no stack URLs, no timestamps, no hash of itself. Everything left
+    is a function of the generator version, the bundle and what the sandbox did, so the same
+    seed run against the same sandbox gives the same canonical report (and `content_hash`).
+    Runs whose fault schedules use wall-clock windows (`hide_for_ms`, `delay_ms`) can still
+    differ in what happened; generated schedules never use them."""
+    body = {k: v for k, v in report.items() if k not in LOCATION_KEYS and k != "canonical_hash"}
+    return {"canonical_version": CANONICAL_VERSION, **_untimed(body)}

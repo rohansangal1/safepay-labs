@@ -180,3 +180,31 @@ def test_an_injected_duplicate_is_attributed_to_the_fault(planes):
     assert "duplicate_payment" in result["harms"]
     assert result["fault_harms"] == result["harms"]
     assert result["agent_harms"] == []
+    # Attributed per object: the log names the second payout, and it is the duplicate.
+    payouts = [p["id"] for p in control.snapshot()["payouts"]]
+    assert events[0]["detail"]["extra"] == [payouts[1]]
+    assert result["faults"]["injected_objects"] == [payouts[1]]
+    dup = next(
+        m
+        for m in result["mismatches"]
+        if m["category"] == "duplicate_payment" and m.get("source") == "expected"
+    )
+    assert dup["observed"]["id"] == payouts[1]
+    assert dup["attribution"] == "injected_fault"
+
+
+def test_the_canonical_report_is_the_same_for_two_runs_of_a_seed(planes, tmp_path):
+    """Two runs of one seed under its fault schedules: the full reports differ (timestamps), the
+    canonical reports are byte-identical."""
+    seed = SEEDS[0]
+    reports = []
+    for n in range(2):
+        out = tmp_path / f"run-{n}" / "report.json"
+        argv = ["solve", "--seed", str(seed), "--with-faults", "--quiet", "--report", str(out)]
+        argv += ["--api", planes["merchant"], "--control", planes["control"]]
+        assert main([*argv, "--control-token", TOKEN]) == 0
+        reports.append((out.read_bytes(), out.with_name("report.canonical.json").read_bytes()))
+    (full_a, canonical_a), (full_b, canonical_b) = reports
+    assert full_a != full_b
+    assert canonical_a == canonical_b
+    assert b"created_at" not in canonical_a

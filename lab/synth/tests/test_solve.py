@@ -9,9 +9,10 @@ from synth import generate_tasks, generate_world
 from synth.__main__ import main
 from synth.http import UNKNOWN
 from synth.live import Stack, run, run_task
-from synth.serialize import dumps, write_bundle
+from synth.serialize import content_hash, dumps, write_bundle
 from synth.solver import Response
 
+from .fakeserver import FakeServer
 from .helpers import ideal_snapshot
 
 
@@ -225,6 +226,88 @@ def test_solve_from_a_bundle_exits_1_on_a_mismatch(server, tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["failed"] == [task["id"]]
     assert summary["mismatches_by_attribution"] == {"agent": 2}
+
+
+def timed_events(stamp: str) -> list[dict]:
+    """A fault log as the sandbox serves it now, with object ids and wall-clock timestamps: the
+    timeout committed tr_1 (its underlying body carries the object, with its own timestamp)."""
+    return [
+        {
+            "id": "fev_1",
+            "phase": "injected",
+            "rule_id": "r1",
+            "kind": "timeout_after_commit",
+            "request_seq": 1,
+            "match_index": 1,
+            "merchant": "pty_1",
+            "method": "POST",
+            "path": "/v1/transfers",
+            "operation": "create_transfer",
+            "idempotency_key": "k",
+            "underlying_status": 201,
+            "response_status": 504,
+            "detail": {
+                "underlying_body": {"id": "tr_1", "created_at": stamp},
+                "created": ["tr_1"],
+                "changed": ["acct_1", "acct_2"],
+            },
+            "created_at": stamp,
+        }
+    ]
+
+
+# The canonical report's content hash for seed 9's transfer task against the scripted stack
+# below. It changes only with the generator, the checker or the report format: update it with
+# the reason when one of those changes on purpose.
+CANONICAL_GOLDEN = "sha256:1c0f9ac15cbf4a6bf364b27637fb05bfcc5598acbd653b0af7d8a8a5af97d362"
+
+
+def solve_once(tmp_path, capsys, stamp: str) -> tuple[bytes, bytes, dict]:
+    world, tasks = bundle(9, ("transfer",))
+    with FakeServer() as server:  # a fresh server: another port every run
+        script_stack(server, world, tasks["tasks"][0], events=timed_events(stamp))
+        out = tmp_path / stamp.replace(":", "") / "report.json"
+        argv = ["solve", "--seed", "9", "--kinds", "transfer", "--quiet"]
+        argv += ["--api", server.url, "--control", server.url, "--report", str(out)]
+        assert main(argv) == 0
+    canonical = out.with_name("report.canonical.json")
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["canonical"] == str(canonical)
+    assert summary["canonical_hash"] == CANONICAL_GOLDEN
+    return out.read_bytes(), canonical.read_bytes(), json.loads(out.read_text())
+
+
+def test_the_canonical_report_is_byte_identical_across_runs(tmp_path, capsys):
+    full_a, canon_a, report_a = solve_once(tmp_path, capsys, "2026-12-08T10:00:00+00:00")
+    full_b, canon_b, report_b = solve_once(tmp_path, capsys, "2026-12-08T11:30:00+00:00")
+    assert full_a != full_b  # other ports, other timestamps
+    assert report_a["api"] != report_b["api"]
+    assert canon_a == canon_b
+    canonical = json.loads(canon_a)
+    assert canonical["canonical_version"] == 1
+    assert "api" not in canonical and "control" not in canonical
+    assert "canonical_hash" not in canonical
+    text = canon_a.decode()
+    assert "created_at" not in text and "127.0.0.1" not in text and "2026-12-08" not in text
+    # The object ids survive: they are what attribution works from.
+    event = canonical["results"][0]["fault_events"][0]
+    assert event["detail"]["created"] == ["tr_1"]
+    assert event["detail"]["underlying_body"] == {"id": "tr_1"}
+    assert report_a["canonical_hash"] == report_b["canonical_hash"]
+    assert report_a["canonical_hash"] == content_hash(canonical)
+    assert dumps(canonical).encode() == canon_a  # sorted keys, the bundle's on-disk form
+    assert report_a["canonical_hash"] == CANONICAL_GOLDEN
+
+
+def test_canonical_goes_where_asked(server, tmp_path, capsys):
+    world, tasks = bundle(5, ("transfer",))
+    script_stack(server, world, tasks["tasks"][0])
+    where = tmp_path / "evidence" / "run.json"
+    argv = ["solve", "--seed", "5", "--kinds", "transfer", "--quiet", "--canonical", str(where)]
+    assert main([*argv, "--api", server.url, "--control", server.url]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["canonical"] == str(where) and summary["report"] is None
+    assert content_hash(json.loads(where.read_text())) == summary["canonical_hash"]
 
 
 def test_solve_exits_3_when_the_control_plane_is_down(closed_port, capsys):
