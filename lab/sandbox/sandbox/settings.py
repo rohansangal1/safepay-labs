@@ -16,7 +16,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get("SANDBOX_SECRET_KEY") or secrets.token_urlsafe(50)
 DEBUG = os.environ.get("SANDBOX_DEBUG") == "1"
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "sandbox"]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "sandbox", "control"]
 
 # Hosts the sandbox may use for its database: loopback and the compose service names.
 LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "postgres"}
@@ -82,7 +82,16 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
-ROOT_URLCONF = "sandbox.urls"
+# Which plane this process serves (README, "Ports and networks"). Both come from the same image:
+# "merchant" (port 8000) routes only the merchant API, "control" (port 8001) only the harness's
+# test-control API and the admin console. Neither URLconf routes the other's paths, and in compose
+# the control port sits on its own internal network that the tool server never joins.
+PLANE_URLCONFS = {"merchant": "sandbox.urls", "control": "sandbox.control_urls"}
+PLANE = os.environ.get("SANDBOX_PLANE", "merchant")
+if PLANE not in PLANE_URLCONFS:
+    raise ImproperlyConfigured("SANDBOX_PLANE must be merchant or control")
+
+ROOT_URLCONF = PLANE_URLCONFS[PLANE]
 WSGI_APPLICATION = "sandbox.wsgi.application"
 
 TEMPLATES = [
