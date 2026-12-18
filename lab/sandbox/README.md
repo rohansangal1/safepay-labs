@@ -22,6 +22,8 @@ docker compose -f lab/docker/compose.yml down    # discards everything (Postgres
 
 With the inspect override, the harness reaches the test-control API at `http://127.0.0.1:8001/control/` with `Authorization: Bearer ctl_sandbox_local` (`SANDBOX_CONTROL_TOKEN` overrides it). Inside the stack, a harness container joins the `control` network and uses `http://control:8001/control/`.
 
+To run the synthetic tasks against the stack through both planes, use `python -m synth solve --seed N --api http://127.0.0.1:8000 --control http://127.0.0.1:8001 [--with-faults]` ([synth README](../synth/README.md#solve-against-a-running-stack-python--m-synth-solve)).
+
 ## Ports and networks
 
 The merchant API and the control plane are two processes from the same image. `SANDBOX_PLANE` picks the URLconf a process serves (the entrypoint sets it: `serve` is the merchant plane, `control` the control plane), and neither URLconf routes the other's paths:
@@ -147,7 +149,7 @@ A world spec lists merchants with their opening balance, extra accounts, payees,
 
 ## Tests
 
-`uv run pytest` (219 tests, Postgres required):
+`uv run pytest` (227 tests, Postgres required):
 - `test_ledger.py`: postings, the database-level guarantees, the drift check.
 - `test_payments.py`: the intent state machine, refunds, payouts, transfers, ownership.
 - `test_api.py`: auth, merchant isolation, error shape, the idempotency modes.
@@ -161,4 +163,5 @@ A world spec lists merchants with their opening balance, extra accounts, payees,
   - random API request sequences under random fault schedules, in each idempotency mode, keep the ledger sound and equal to a model that knows only the API's semantics and the fault log;
   - a client that retries with one key until it succeeds pays once under any schedule.
 - `test_synth.py`: the synthetic generator ([`lab/synth`](../synth/README.md)) against the sandbox. For 20 seeds, every generated world seeds and matches the generator's balance model, and the scripted solver reaches every task's expected end state (checked by the synth checker), both plainly and under each task's generated fault schedule; every fault kind fires; the same seed gives the same fault log, requests and balances; generated schedules pass `faults.schedule.validate`; and the checker catches a duplicate payment, a wrong amount, a wrong payee, a lost payment, a false report, paying an already-paid invoice, an over-refund and an unrequested payout.
+- `test_synth_live.py`: `python -m synth solve` over real HTTP. Both planes run under gunicorn on free loopback ports against the test database (as the compose stack runs them, one process per plane). For 3 seeds, every task reaches its end state with and without its fault schedule; the planes 404 each other's paths over the wire; and a client that sends no Idempotency-Key into a `duplicate_delivery` gets the extra payout attributed to the injected fault from the fault log. Skipped when no Postgres is reachable at `SANDBOX_DATABASE_URL`.
 - `test_concurrency.py`: real commits from 8 threads: double submits with one key, double confirms without one, a hot account that must not overdraw, concurrent partial refunds, and fault counters shared by concurrent requests.
