@@ -14,6 +14,8 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# docker-entrypoint.sh exports one key for all Gunicorn workers; a random per-process key is only
+# the fallback for manage.py and tests.
 SECRET_KEY = os.environ.get("SANDBOX_SECRET_KEY") or secrets.token_urlsafe(50)
 DEBUG = os.environ.get("SANDBOX_DEBUG") == "1"
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "sandbox"]

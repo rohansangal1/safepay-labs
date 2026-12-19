@@ -11,12 +11,17 @@ import sys
 
 
 async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Copy one direction. On EOF, half-close the other side (a client may shut down its sending
+    side and still wait for the response); on an error, close it."""
     try:
         while data := await reader.read(65536):
             writer.write(data)
             await writer.drain()
-    finally:
+        if writer.can_write_eof():
+            writer.write_eof()
+    except Exception:
         writer.close()
+        raise
 
 
 async def main(listen_port: int, target: str) -> None:
@@ -28,11 +33,16 @@ async def main(listen_port: int, target: str) -> None:
         except OSError:
             client_writer.close()
             return
-        await asyncio.gather(
-            pipe(client_reader, upstream_writer),
-            pipe(upstream_reader, client_writer),
-            return_exceptions=True,
-        )
+        try:
+            await asyncio.gather(
+                pipe(client_reader, upstream_writer),
+                pipe(upstream_reader, client_writer),
+                return_exceptions=True,
+            )
+        finally:
+            # Both directions are done (or failed): close both connections.
+            upstream_writer.close()
+            client_writer.close()
 
     server = await asyncio.start_server(handle, "0.0.0.0", listen_port)
     async with server:

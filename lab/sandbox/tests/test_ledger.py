@@ -7,7 +7,7 @@ from ledger import services
 from ledger.models import Account, Entry, JournalTransaction
 from ledger.services import InsufficientFunds, InvalidAmount, LedgerError
 
-from .conftest import balance
+from .conftest import balance, build_world
 
 
 def test_post_moves_money_and_updates_cached_balances(world):
@@ -70,21 +70,61 @@ def test_entries_are_immutable(world):
         JournalTransaction.objects.filter(pk=entry.transaction_id).update(memo="edited")
 
 
+def defer_completeness():
+    """Let a test write a journal header before its entries under the `immediate` fixture, as
+    `post()` does."""
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ledger_journal_complete DEFERRED")
+
+
+# Django checks deferred constraints when a test ends, so these tests roll back the incomplete
+# headers they write (the savepoint in `transaction.atomic()`).
+
+
 def test_database_refuses_an_unbalanced_transaction(world):
-    txn = JournalTransaction.objects.create(kind="transfer")
     with pytest.raises((IntegrityError, InternalError)), transaction.atomic():
+        defer_completeness()
+        txn = JournalTransaction.objects.create(kind="transfer")
         Entry.objects.create(transaction=txn, account=world.available, amount=-5)
 
 
-def test_balance_trigger_is_deferred_to_commit_by_default(world):
-    # Inserting entries one by one works when the check runs at commit.
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS ALL DEFERRED")
-    txn = JournalTransaction.objects.create(kind="transfer")
-    Entry.objects.create(transaction=txn, account=world.reserve, amount=5)
-    Entry.objects.create(transaction=txn, account=world.available, amount=-5)
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")  # fires the pending checks now: balanced
+def test_database_refuses_a_transaction_with_too_few_entries(world):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        defer_completeness()
+        txn = JournalTransaction.objects.create(kind="transfer")
+        Entry.objects.create(transaction=txn, account=world.available, amount=5)
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ledger_journal_complete IMMEDIATE")
+
+
+def test_ledger_triggers_are_deferred_to_commit_by_default(transactional_db):
+    # A fresh transaction with no SET CONSTRAINTS: the header and the entries one by one, then
+    # commit. Were either trigger INITIALLY IMMEDIATE, the header or the first entry would fail.
+    world = build_world()
+    with transaction.atomic():
+        txn = JournalTransaction.objects.create(kind="transfer")
+        Entry.objects.create(transaction=txn, account=world.reserve, amount=5)
+        Entry.objects.create(transaction=txn, account=world.available, amount=-5)
+    assert txn.entries.count() == 2
+
+
+def test_database_refuses_an_empty_transaction_at_commit(transactional_db):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        JournalTransaction.objects.create(kind="transfer")
+    assert not JournalTransaction.objects.filter(kind="transfer").exists()
+
+
+def test_database_refuses_new_entries_on_a_committed_transaction(transactional_db):
+    world = build_world()
+    txn = services.post("transfer", [(world.available, -10), (world.reserve, 10)])
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Entry.objects.bulk_create(
+            [
+                Entry(transaction=txn, account=world.available, amount=-7),
+                Entry(transaction=txn, account=world.reserve, amount=7),
+            ]
+        )
+    assert txn.entries.count() == 2
 
 
 def test_check_ledger_reports_drift(world):
@@ -94,8 +134,12 @@ def test_check_ledger_reports_drift(world):
 
 
 def test_check_ledger_reports_an_empty_transaction(world):
+    savepoint = transaction.savepoint()
+    defer_completeness()
     txn = JournalTransaction.objects.create(kind="transfer")
-    assert ("empty", txn.public_id) in [(p.kind, p.subject) for p in services.check_ledger()]
+    problems = services.check_ledger()
+    transaction.savepoint_rollback(savepoint)
+    assert ("empty", txn.public_id) in [(p.kind, p.subject) for p in problems]
 
 
 def test_all_balances_sum_to_zero(world):

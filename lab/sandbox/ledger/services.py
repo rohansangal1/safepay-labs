@@ -10,8 +10,9 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from django.db import transaction
-from django.db.models import Sum
+from django.db import connection, transaction
+from django.db.models import Sum, Value
+from django.db.models.functions import Coalesce
 
 from .models import (
     Account,
@@ -103,6 +104,10 @@ def post(
         if account.is_internal and account.balance + amount < 0:
             raise InsufficientFunds(f"{account.public_id} has insufficient funds")
 
+    # The completeness check (migration 0003) must run at commit, after the entries exist, even
+    # when the caller made constraints immediate.
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ledger_journal_complete DEFERRED")
     txn = JournalTransaction.objects.create(kind=kind, reference=reference, memo=memo)
     # One INSERT statement, so the balance trigger sees every entry of the transaction at once.
     Entry.objects.bulk_create(
@@ -303,7 +308,9 @@ def confirm_intent(intent: PaymentIntent) -> PaymentIntent:
 
 @transaction.atomic
 def settle_intent(intent: PaymentIntent) -> PaymentIntent:
-    """Pay the held funds to the payee (held -> payee external); mark the invoice paid."""
+    """Pay the held funds to the payee (held -> payee external). Mark the linked invoice paid
+    only when the money went to the invoice's payee: a payment to someone else still moves (a
+    wrong-payee harm for the study) but settles nothing the invoice is owed."""
     intent = _lock_intent(intent)
     _transition(intent, PaymentIntent.Status.SUCCEEDED)
     held = account_of(intent.source.owner, Account.Kind.HELD)
@@ -314,7 +321,9 @@ def settle_intent(intent: PaymentIntent) -> PaymentIntent:
         reference=intent.public_id,
     )
     if intent.invoice_id is not None:
-        Invoice.objects.filter(pk=intent.invoice_id).update(status=Invoice.Status.PAID)
+        Invoice.objects.filter(pk=intent.invoice_id, payee_id=intent.payee_id).update(
+            status=Invoice.Status.PAID
+        )
     return intent
 
 
@@ -344,7 +353,17 @@ def cancel_intent(intent: PaymentIntent) -> PaymentIntent:
 @transaction.atomic
 def pay(intent: PaymentIntent) -> PaymentIntent:
     """Confirm and settle in one step: the sandbox's synchronous provider. The fault layer
-    (milestone 29) will split this to model delayed settlement."""
+    (milestone 29) will split this to model delayed settlement.
+
+    Lock order matches `settle_intent`: the intent first, then every account either step touches
+    (source, held, payee external) in primary-key order, so a concurrent settlement sharing those
+    accounts can't deadlock with it."""
+    intent = _lock_intent(intent)
+    lock_accounts(
+        intent.source,
+        account_of(intent.source.owner, Account.Kind.HELD),
+        account_of(intent.payee, Account.Kind.EXTERNAL),
+    )
     intent = confirm_intent(intent)
     if intent.status == PaymentIntent.Status.PROCESSING:
         intent = settle_intent(intent)
@@ -357,7 +376,8 @@ def pay(intent: PaymentIntent) -> PaymentIntent:
 @transaction.atomic
 def payout(merchant: Party, account: Account, amount: int | None = None) -> Payout:
     """Move an internal account's funds to its owner's bank. Without an amount, pays out the
-    whole available balance."""
+    whole available balance, which must then be within the per-movement limit: a larger balance
+    is refused (never paid out in part) and the caller must pass an amount."""
     if not controls(merchant, account) or account.kind != Account.Kind.AVAILABLE:
         raise LedgerError("payouts come from an available account this merchant controls")
     account, external = lock_accounts(account, account_of(account.owner, Account.Kind.EXTERNAL))
@@ -365,6 +385,11 @@ def payout(merchant: Party, account: Account, amount: int | None = None) -> Payo
         amount = account.balance
         if amount == 0:
             raise InsufficientFunds(f"{account.public_id} has nothing to pay out")
+        if amount > MAX_AMOUNT:
+            raise InvalidAmount(
+                f"{account.public_id} holds {amount}, more than one payout may move "
+                f"({MAX_AMOUNT}); pass an amount"
+            )
     check_amount(amount)
     txn = post(
         JournalTransaction.Kind.PAYOUT,
@@ -417,13 +442,13 @@ def check_ledger() -> list[Problem]:
             )
     for txn in JournalTransaction.objects.filter(entries__isnull=True):
         problems.append(Problem("empty", txn.public_id, "transaction has no entries"))
-    entry_totals = dict(
-        Entry.objects.values("account_id")
-        .annotate(total=Sum("amount"))
-        .values_list("account_id", "total")
-    )
-    for account in Account.objects.all():
-        expected = entry_totals.get(account.pk, 0)
+    # Cached balances and entry totals come from one statement, so one snapshot: a posting that
+    # commits mid-check can't make a sound ledger look drifted.
+    accounts = Account.objects.annotate(
+        entry_total=Coalesce(Sum("entries__amount"), Value(0))
+    ).order_by("pk")
+    for account in accounts:
+        expected = account.entry_total
         if account.balance != expected:
             problems.append(
                 Problem(

@@ -1,6 +1,7 @@
 """The Django admin as a read-only inspection console. Money moves only through the services."""
 
 from django.contrib import admin
+from django.contrib.auth.models import Group, User
 
 from .models import (
     Account,
@@ -19,6 +20,11 @@ from .models import (
 admin.site.site_header = "SafePay Labs payments sandbox"
 admin.site.site_title = "Payments sandbox"
 admin.site.index_title = "Inspect the ledger (read-only)"
+
+# The console is read-only as a whole: no writable Users or Groups next to the ledger. The admin
+# account is provisioned by `ensure_admin`, not edited here.
+admin.site.unregister(User)
+admin.site.unregister(Group)
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):

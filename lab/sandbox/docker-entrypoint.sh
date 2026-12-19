@@ -6,6 +6,12 @@ case "${1:-serve}" in
     python manage.py migrate --noinput -v 0
     python manage.py ensure_admin
     if [ "${SANDBOX_SEED_DEMO:-0}" = "1" ]; then python manage.py seed_demo; fi
+    # One SECRET_KEY for every Gunicorn worker (each would otherwise draw its own in settings.py,
+    # and an admin session signed by one worker would be rejected by the other).
+    if [ -z "${SANDBOX_SECRET_KEY:-}" ]; then
+      SANDBOX_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+      export SANDBOX_SECRET_KEY
+    fi
     exec gunicorn sandbox.wsgi --bind 0.0.0.0:8000 --workers 2 --threads 4 --access-logfile -
     ;;
   test)

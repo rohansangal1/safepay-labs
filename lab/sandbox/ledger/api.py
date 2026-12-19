@@ -7,6 +7,7 @@ map errors precisely; the B1 design levels vary exactly these semantics.
 import functools
 import hashlib
 import json
+import re
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -41,7 +42,9 @@ def body_of(request: HttpRequest) -> dict:
         return {}
     try:
         data = json.loads(request.body)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ValueError as exc:
+        # JSONDecodeError and UnicodeDecodeError are ValueErrors, and so is an integer longer than
+        # Python's int conversion limit (which stays on).
         raise BadRequest("request body must be JSON") from exc
     if not isinstance(data, dict):
         raise BadRequest("request body must be a JSON object")
@@ -56,11 +59,17 @@ def merchant_for(request: HttpRequest) -> Party | None:
     return Party.objects.filter(kind=Party.Kind.MERCHANT, api_key=key).first()
 
 
+# ASCII digits only (str.isdigit() also accepts superscripts such as "²", which int() rejects),
+# no leading zero, and small enough for a Postgres bigint primary key.
+_ID_TAIL = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_PK = 2**63 - 1
+
+
 def parse_id(value: object, prefix: str) -> int:
     if not isinstance(value, str) or not value.startswith(prefix + "_"):
         raise NotFound(f"expected an id like {prefix}_123")
     tail = value[len(prefix) + 1 :]
-    if not tail.isdigit():
+    if not _ID_TAIL.fullmatch(tail) or int(tail) > _MAX_PK:
         raise NotFound(f"expected an id like {prefix}_123")
     return int(tail)
 

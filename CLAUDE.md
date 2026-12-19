@@ -135,7 +135,7 @@ docker compose -f lab/docker/compose.yml up --build -d --wait   # fresh stack, n
 docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d --wait
                                                     # + API/admin on 127.0.0.1:8000
 docker compose -f lab/docker/compose.yml --profile test run --rm tests
-docker compose -f lab/docker/compose.yml down
+docker compose -f lab/docker/compose.yml down   # add -f lab/docker/compose.inspect.yml after an inspect run
 
 # Python analysis (uv)
 cd analysis

@@ -4,7 +4,7 @@ import pytest
 
 from ledger import services
 from ledger.models import Account, Invoice, JournalTransaction, Party, PaymentIntent
-from ledger.services import InsufficientFunds, InvalidTransition, LedgerError
+from ledger.services import InsufficientFunds, InvalidAmount, InvalidTransition, LedgerError
 
 from .conftest import balance
 
@@ -161,3 +161,22 @@ def test_transfer_between_own_accounts_only(world):
         services.transfer(world.merchant, world.reserve, world.reserve, 1)
     with pytest.raises(InsufficientFunds):
         services.transfer(world.merchant, world.reserve, world.available, 2_501)
+
+
+def test_paying_another_payee_does_not_mark_the_invoice_paid(world):
+    other = services.create_party(Party.Kind.PAYEE, "Other Payee", merchant=world.merchant)
+    intent = services.create_intent(world.merchant, other, 30_000, invoice=world.invoice)
+    services.pay(intent)
+    world.invoice.refresh_from_db()
+    assert world.invoice.status == Invoice.Status.OPEN
+    assert balance(services.account_of(other, Account.Kind.EXTERNAL)) == 30_000
+
+
+def test_whole_balance_payout_above_the_limit_is_refused_not_split(world):
+    services.deposit(world.reserve, services.MAX_AMOUNT)
+    services.deposit(world.reserve, 1)
+    with pytest.raises(InvalidAmount, match="pass an amount"):
+        services.payout(world.merchant, world.reserve)
+    assert balance(world.reserve) == services.MAX_AMOUNT + 1
+    services.payout(world.merchant, world.reserve, services.MAX_AMOUNT)
+    assert balance(world.reserve) == 1

@@ -85,6 +85,32 @@ def test_malformed_json(api):
     assert response.status_code == 400
 
 
+def test_an_integer_beyond_the_conversion_limit_is_a_400(api, world):
+    response = api.client.post(
+        "/v1/payment_intents",
+        f'{{"payee": "{world.payee.public_id}", "amount": {"9" * 5000}}}',
+        content_type="application/json",
+        HTTP_AUTHORIZATION="Bearer sk_sandbox_test",
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize("payee", ["pty_\u00b2", "pty_0", "pty_007", "pty_" + "9" * 25, "pty_"])
+def test_malformed_ids_are_a_404(api, world, payee):
+    response = api.post("payment_intents", {"payee": payee, "amount": 1_000})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_admin_has_no_writable_auth_models():
+    from django.contrib import admin
+    from django.contrib.auth.models import Group, User
+
+    assert User not in admin.site._registry
+    assert Group not in admin.site._registry
+
+
 def test_method_not_allowed(api):
     assert api.post("accounts").status_code == 405
 

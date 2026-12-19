@@ -6,6 +6,8 @@ on:
     paths:
       - 'lab/pyproject.toml'
       - 'lab/uv.lock'
+      - 'lab/.python-version'
+      - 'lab/.dockerignore'
       - 'lab/sandbox/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'
@@ -13,6 +15,8 @@ on:
     paths:
       - 'lab/pyproject.toml'
       - 'lab/uv.lock'
+      - 'lab/.python-version'
+      - 'lab/.dockerignore'
       - 'lab/sandbox/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'

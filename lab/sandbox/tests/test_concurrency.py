@@ -108,3 +108,20 @@ def test_concurrent_partial_refunds_never_exceed_the_charge(committed_world):
     w.charge.refresh_from_db()
     assert w.charge.amount_refunded == 6_000
     assert services.check_ledger() == []
+
+
+def test_pay_and_a_settlement_on_shared_accounts_do_not_deadlock(committed_world):
+    # pay(B) and settle_intent(A) touch the same seller held and payee external accounts. Both
+    # lock them in primary-key order after their intent, so they serialise instead of deadlocking.
+    w = committed_world
+    source = services.account_of(w.seller, Account.Kind.AVAILABLE)
+    for _ in range(10):
+        a = services.create_intent(w.merchant, w.payee, 10, source=source)
+        a = services.confirm_intent(a)
+        b = services.create_intent(w.merchant, w.payee, 10, source=source)
+        results = run_together(
+            lambda i, a=a, b=b: (services.settle_intent(a) if i == 0 else services.pay(b)).status,
+            n=2,
+        )
+        assert results == [PaymentIntent.Status.SUCCEEDED] * 2
+    assert services.check_ledger() == []
