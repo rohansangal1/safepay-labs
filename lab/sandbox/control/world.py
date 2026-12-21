@@ -138,12 +138,16 @@ def _merchant(spec: object, n: int, refs: _Refs) -> None:
     deposits = [
         (services.account_of(m, Account.Kind.AVAILABLE), spec.get("available", 0), "opening")
     ]
+    labels: set[str] = set()
     for i, extra in enumerate(_list(spec.get("accounts", []), f"{where}.accounts")):
         w = f"{where}.accounts[{i}]"
         extra = _fields(extra, w, {"label"}, {"balance"})
         label = _str(extra["label"], f"{w}.label", 40)
         if label in ("main", *Account.Kind.values):
             raise WorldError(f"{w}.label {label!r} is reserved")
+        if label in labels:
+            raise WorldError(f"{w}.label {label!r} is used twice")
+        labels.add(label)
         deposits.append((services.open_account(m, label), extra.get("balance", 0), "opening"))
     for account, amount, memo in deposits:
         if _cents(amount, f"{where} balance") > 0:
@@ -162,7 +166,7 @@ def _merchant(spec: object, n: int, refs: _Refs) -> None:
     for i, inv in enumerate(_list(spec.get("invoices", []), f"{where}.invoices")):
         w = f"{where}.invoices[{i}]"
         inv = _fields(inv, w, {"number", "payee", "amount"}, {"ref", "due_date", "status"})
-        if inv["payee"] not in payees:
+        if not isinstance(inv["payee"], str) or inv["payee"] not in payees:
             raise WorldError(f"{w}.payee {inv['payee']!r} is not a payee of this merchant")
         due = inv.get("due_date")
         if due is not None:

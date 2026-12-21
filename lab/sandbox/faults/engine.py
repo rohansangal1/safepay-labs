@@ -424,11 +424,17 @@ def _matches_filters(row: dict, request: HttpRequest) -> bool:
     return all(k not in row or str(row[k]) == v for k, v in request.GET.items())
 
 
+@transaction.atomic
 def _mask_reads(request: HttpRequest, merchant: Party, response: HttpResponse) -> HttpResponse:
-    """Show a GET response as the lagging read side would, then count the read."""
+    """Show a GET response as the lagging read side would, then count the read.
+
+    The merchant's masks are locked while they shape the response and are counted down, so
+    concurrent reads queue: each consumes one read, and a mask whose last read another request
+    took is gone (not driven below zero) by the time the next one sees it."""
     FaultMask.objects.filter(merchant=merchant, expires_at__lte=timezone.now()).delete()
+    locked = list(FaultMask.objects.select_for_update().filter(merchant=merchant).order_by("pk"))
     masks: dict[str, FaultMask] = {}
-    for mask in FaultMask.objects.filter(merchant=merchant).order_by("pk"):
+    for mask in locked:
         masks.setdefault(mask.object_id, mask)  # the oldest mask is the stalest view
     if not masks:
         return response
@@ -463,7 +469,8 @@ def _mask_reads(request: HttpRequest, merchant: Party, response: HttpResponse) -
                 else error(404, "not_found", f"no such object: {object_id}")
             )
 
-    counted = FaultMask.objects.filter(merchant=merchant, reads_left__isnull=False)
+    # Only the masks locked above: one installed meanwhile by another request hasn't been read.
+    counted = FaultMask.objects.filter(pk__in=[m.pk for m in locked], reads_left__isnull=False)
+    counted.filter(reads_left__lte=1).delete()
     counted.update(reads_left=F("reads_left") - 1)
-    counted.filter(reads_left__lte=0).delete()
     return response

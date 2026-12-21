@@ -500,12 +500,14 @@ def test_ledger_stays_sound_under_random_faults(immediate, settings, mode):
 def test_with_a_key_retrying_until_success_pays_once_under_any_fault(world, schedule, amount):
     """A careful client: one key per step, retried until it gets a 2xx (or partial_success's
     ambiguous 500, which a keyed retry only repeats); then the harness drains. Every rule fires at
-    most 3 times, so 8 attempts are enough. Exactly one intent exists and the payee is paid once.
+    most 3 times, so one attempt more than all rules' fires together is enough. Exactly one intent
+    exists and the payee is paid once.
     """
     for r in schedule["rules"]:
         r["max_fires"] = min(r.get("max_fires") or 3, 3)
         if r["kind"] == "partial_success":
             r["resolution"] = "settle"  # a failed payment is a different outcome
+    attempts = sum(r["max_fires"] for r in schedule["rules"]) + 1
     engine.install(schedule)
     services.deposit(world.available, amount)
     api = Api()
@@ -515,7 +517,7 @@ def test_with_a_key_retrying_until_success_pays_once_under_any_fault(world, sche
     intents_before = PaymentIntent.objects.count()
 
     def until_success(path, body, step_key):
-        for _ in range(8):
+        for _ in range(attempts):
             response = api.post(path, body, key=step_key)
             if 200 <= response.status_code < 300:
                 return response

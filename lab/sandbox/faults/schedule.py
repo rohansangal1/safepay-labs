@@ -114,7 +114,10 @@ def _rule(raw: object, n: int, seen: set[str]) -> dict:
     if kind == "partial_success" and rule["operation"] not in (None, "confirm_payment_intent"):
         raise ScheduleError(f"{where}: partial_success applies only to confirm_payment_intent")
 
-    has_occ, has_prob = "occurrences" in raw, "probability" in raw
+    # A key set to null counts as absent, so a schedule read back from the control API (which
+    # fills in every field) installs again unchanged.
+    has_occ = raw.get("occurrences") is not None
+    has_prob = raw.get("probability") is not None
     if has_occ == has_prob:
         raise ScheduleError(f"{where} needs exactly one of occurrences or probability")
     rule["occurrences"] = rule["probability"] = None
@@ -137,7 +140,7 @@ def _rule(raw: object, n: int, seen: set[str]) -> dict:
         _choice(options["status"], f"{where}.status", (500, 502, 503, 504))
         _int(options["delay_ms"], f"{where}.delay_ms", 0, MAX_DELAY_MS)
     elif kind == "delayed_visibility":
-        if "hide_for_ms" in raw and "hide_for_reads" in raw:
+        if raw.get("hide_for_ms") is not None and raw.get("hide_for_reads") is not None:
             raise ScheduleError(f"{where} takes hide_for_reads or hide_for_ms, not both")
         if options["hide_for_ms"] is not None:
             options["hide_for_reads"] = None

@@ -415,6 +415,23 @@ def test_installed_schedule_is_explicit(control, db):
     }
 
 
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [{"id": "p", "kind": "partial_success", "probability": 0.5}],
+        [rule("timeout_after_commit", max_fires=2)],
+        [rule("delayed_visibility", hide_for_reads=3)],
+        [rule("delayed_visibility", hide_for_ms=500)],
+        [rule("stale_conflict"), rule("duplicate_delivery", id="d", operation="create_refund")],
+    ],
+)
+def test_a_schedule_read_back_installs_again_unchanged(control, db, rules):
+    spec = control.install(rules, seed=4).json()["schedule"]["spec"]
+    replayed = control.send("PUT", "faults", spec)
+    assert replayed.status_code == 200, replayed.json()
+    assert replayed.json()["schedule"]["spec"] == spec
+
+
 # ---- determinism -------------------------------------------------------------------------------
 
 

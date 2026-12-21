@@ -207,6 +207,33 @@ def test_demo_world_matches_seed_demo(control, immediate):
             },
             "exceeds",
         ),
+        (
+            {
+                "merchants": [
+                    {
+                        "ref": "m",
+                        "name": "M",
+                        "api_key": "sk_a",
+                        "accounts": [{"label": "reserve"}, {"label": "reserve"}],
+                    }
+                ]
+            },
+            "used twice",
+        ),
+        (
+            {
+                "merchants": [
+                    {
+                        "ref": "m",
+                        "name": "M",
+                        "api_key": "sk_a",
+                        "payees": [{"ref": "p", "name": "P"}],
+                        "invoices": [{"number": "I", "payee": [], "amount": 1}],
+                    }
+                ]
+            },
+            "not a payee",
+        ),
     ],
 )
 def test_invalid_worlds_are_refused_whole(control, immediate, world_spec, message):
