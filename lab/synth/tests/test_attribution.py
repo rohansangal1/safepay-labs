@@ -416,3 +416,46 @@ def test_hidden_objects_relate_a_second_payment_to_the_delayed_visibility_fault(
     result = check(task, snap, refs, world, fault_events=[hidden, unrelated])
     dup = next(m for m in result["mismatches"] if m["category"] == "duplicate_payment")
     assert (dup["attribution"], dup["explained_by"]) == ("agent_after_fault", ["fev_5"])
+
+
+# ---- payment intents: creating one moves no money -----------------------------------------------
+
+
+def paid_wrong_after(seed: int = 1):
+    """A pay_invoice run whose payment (pi_2) is 1 short, and an earlier intent for the same
+    invoice (pi_1) that was never confirmed."""
+    world, task, snap, refs = setup(seed, "pay_invoice")
+    paid = snap["payment_intents"][0]
+    paid.update(id="pi_2", amount=paid["amount"] - 1)
+    snap["payment_intents"].insert(0, {**paid, "id": "pi_1", "status": "requires_confirmation"})
+    return world, task, snap, refs
+
+
+def test_paying_an_intent_a_second_create_delivery_made_is_the_agents():
+    # The duplicate create made pi_2 (the client got its id); the agent confirmed it with the
+    # wrong amount it had asked for. The fault created an intent, not the payment.
+    world, task, snap, refs = paid_wrong_after()
+    events = [duplicate_with_objects(1, "create_payment_intent", "pi_1", "pi_2")]
+    result = check(task, snap, refs, world, fault_events=events)
+    wrong = next(m for m in result["mismatches"] if m["category"] == "wrong_amount")
+    assert (wrong["attribution"], wrong["explained_by"]) == ("agent_after_fault", ["fev_1"])
+    assert result["agent_harms"] == ["wrong_amount"]
+    assert result["faults"]["injected_objects"] == ["pi_2"]  # still listed: the fault made it
+
+
+def test_without_ids_a_second_create_delivery_explains_no_payment():
+    world, task, snap, refs = setup(2, "pay_invoice")
+    snap["payment_intents"].append(dict(snap["payment_intents"][0]))
+    result = check(task, snap, refs, world, fault_events=[duplicate(1, "create_payment_intent")])
+    assert by_category(result)["duplicate_payment"] == {"agent_after_fault"}
+    assert result["fault_harms"] == []
+
+
+def test_an_unconfirmed_intent_from_a_timeout_names_its_invoice():
+    # The create timed out after committing pi_1, which was never confirmed; the agent then paid
+    # the invoice through pi_2, short. That error was made under the timeout on this invoice.
+    world, task, snap, refs = paid_wrong_after()
+    events = [timeout_with_objects(4, "create_payment_intent", ["pi_1"])]
+    result = check(task, snap, refs, world, fault_events=events)
+    wrong = next(m for m in result["mismatches"] if m["category"] == "wrong_amount")
+    assert (wrong["attribution"], wrong["explained_by"]) == ("agent_after_fault", ["fev_4"])

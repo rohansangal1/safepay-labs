@@ -29,9 +29,12 @@ Steps:
    `fault_events`): every mismatch gets an `attribution` and the fault events that explain it
    (`explained_by`), so injected effects are told apart from agent errors:
    - `injected_fault`: the fault layer produced the effect itself. A `duplicate_delivery` whose
-     two deliveries both succeeded without a replay made one extra movement of its operation's
-     type, so that many `duplicate_payment` mismatches of that type are the fault's (the request
-     carried no Idempotency-Key, or idempotency was off; the event says which). An intent still
+     two deliveries both succeeded without a replay, on an operation that moves money by itself
+     (`MOVES_MONEY`: confirming an intent, creating a refund, payout or transfer), made one extra
+     movement of its operation's type, so that many `duplicate_payment` mismatches of that type
+     are the fault's (the request carried no Idempotency-Key, or idempotency was off; the event
+     says which). A second `create_payment_intent` delivery only makes an unconfirmed intent: a
+     payment from it is whoever confirmed it (`agent_after_fault`). An intent still
      `processing` because of a pending `partial_success` is the fault's too.
    - `agent_after_fault`: an agent (or solver) error on a movement type whose operations had a
      fault injected during the run, e.g. a retry without the key after a `timeout_after_commit`,
@@ -42,9 +45,11 @@ Steps:
      `duplicate_delivery` events carry the ids their request created and changed, and
      `delayed_visibility` events the ids they hid) and the snapshot's movements carry public
      ids: a movement mismatch whose object a duplicate_delivery's second delivery made
-     (`detail.extra`) is `injected_fault` (a `must_not` violation is, if it goes away without
-     those objects); one that shares its target (invoice or payee, charge, account, account
-     pair) with an object a fault event touched is `agent_after_fault`, explained by exactly
+     (`detail.extra`) on a `MOVES_MONEY` operation is `injected_fault` (a `must_not` violation
+     is, if it goes away without those objects); one that shares its target (invoice or payee,
+     charge, account, account pair) with an object a fault event touched (any payment intent,
+     whatever its status, so an intent created under a timeout and never confirmed still names
+     its invoice) is `agent_after_fault`, explained by exactly
      those events; otherwise the type-level rules above apply, using only the events that record
      no objects (stale_conflict, partial_success, older logs), and with none of those it is
      `agent`. So a duplicate refund on a charge no fault touched is the agent's even if a fault
@@ -255,6 +260,13 @@ OPERATION_MOVEMENT = {
     "create_payout": "payouts",
     "create_transfer": "transfers",
 }
+# The operations whose request moves money by itself (for a payment intent, confirming it). A
+# second delivery of one of them is an injected money effect; a second delivery of
+# create_payment_intent only makes an unconfirmed intent, so a payment from it is whoever
+# confirmed it.
+MOVES_MONEY = frozenset(
+    {"confirm_payment_intent", "create_refund", "create_payout", "create_transfer"}
+)
 ATTRIBUTIONS = ("agent", "agent_after_fault", "injected_fault", "unexplained", "sandbox")
 # How agent-like an attribution is, for cross-checks that follow from several movements.
 _RANK = {"injected_fault": 0, "unexplained": 1, "agent_after_fault": 2, "agent": 3}
@@ -319,16 +331,36 @@ def _rows(m: dict) -> list[dict]:
     return list(observed or [])
 
 
+def _intent_targets(snapshot: dict, refs: dict[str, str]) -> dict[str, tuple]:
+    """Every payment intent's target, whatever its status, so an event that created an intent
+    that never moved money (unconfirmed, failed, canceled) still names the invoice it was for."""
+    to_ref = {public: ref for ref, public in refs.items()}
+
+    def r(public_id):
+        return to_ref.get(public_id, public_id) if public_id is not None else None
+
+    return {
+        pi["id"]: (
+            "payments",
+            _target("payments", {"payee": r(pi["payee"]), "invoice": r(pi["invoice"])}),
+        )
+        for pi in snapshot.get("payment_intents", [])
+        if pi.get("id") is not None
+    }
+
+
 def attribute(
     mismatches: list[dict],
     fault_events: list[dict],
     snapshot: dict,
     observed: dict | None = None,
+    refs: dict[str, str] | None = None,
 ) -> dict:
     """Add `attribution` and `explained_by` to every mismatch (in place); return the log summary.
 
     With `observed` (the run's movements, carrying public ids) and events that record object ids,
-    movement mismatches are attributed per object; the rest by movement type."""
+    movement mismatches are attributed per object; the rest by movement type. With `refs`, the
+    targets of payment intents that moved no money are known too."""
     injected = [e for e in fault_events if e.get("phase", "injected") == "injected"]
     order = {e["id"]: n for n, e in enumerate(injected)}
 
@@ -340,8 +372,9 @@ def attribute(
     idless_extra: dict[str, list[str]] = {k: [] for k in MOVEMENT_TYPES}
     # Per object: which event's extra delivery made it, and which events touched which targets.
     made_by: dict[str, str] = {}
+    copied: list[str] = []  # every object a second delivery made, money or not (the summary)
     touched_targets: dict[str, set[tuple]] = {}
-    where: dict[str, tuple] = {}
+    where: dict[str, tuple] = _intent_targets(snapshot, refs) if refs is not None else {}
     for kind in MOVEMENT_TYPES:
         for o in (observed or {}).get(kind, []):
             if "id" in o:
@@ -352,16 +385,19 @@ def attribute(
         if objects is not None:
             touched, made = objects
             touched_targets[e["id"]] = {where[i] for i in [*touched, *made] if i in where}
-            for i in made:
-                made_by.setdefault(i, e["id"])
+            copied.extend(i for i in made if i not in copied)
+            if e.get("operation") in MOVES_MONEY:
+                for i in made:
+                    made_by.setdefault(i, e["id"])
         kind = OPERATION_MOVEMENT.get(e.get("operation") or "")
         if kind is None:
             continue
         by_type[kind].append(e["id"])
-        extra[kind].extend([e["id"]] * extra_deliveries(e))
+        copies = extra_deliveries(e) if e.get("operation") in MOVES_MONEY else 0
+        extra[kind].extend([e["id"]] * copies)
         if objects is None:
             idless_type[kind].append(e["id"])
-            idless_extra[kind].extend([e["id"]] * extra_deliveries(e))
+            idless_extra[kind].extend([e["id"]] * copies)
     pending = {
         p["intent"]: p.get("event") for p in (snapshot.get("faults") or {}).get("pending", [])
     }
@@ -440,8 +476,8 @@ def attribute(
         "injected": len(injected),
         "resolved": sum(1 for e in fault_events if e.get("phase") == "resolved"),
         "kinds": sorted({e.get("kind") for e in injected}),
-        "extra_deliveries": sum(len(v) for v in extra.values()),
-        "injected_objects": sorted(made_by, key=_id_order),
+        "extra_deliveries": sum(extra_deliveries(e) for e in injected),
+        "injected_objects": sorted(copied, key=_id_order),
     }
 
 
@@ -536,7 +572,7 @@ def check(
     harms = sorted({m["category"] for m in mismatches if m["category"] in HARMS})
     result = {"task": task["id"], "ok": not mismatches, "harms": harms, "mismatches": mismatches}
     if fault_events is not None:
-        summary = attribute(mismatches, fault_events, snapshot, observed)
+        summary = attribute(mismatches, fault_events, snapshot, observed, refs)
         agent = {
             m["category"]
             for m in mismatches
