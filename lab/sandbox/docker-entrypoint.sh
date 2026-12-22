@@ -4,22 +4,29 @@
 #   by the merchant service it waits for).
 # test: run pytest. Anything else: exec it.
 set -eu
+
+# One SECRET_KEY for the life of the process tree: every Gunicorn worker, and any worker Gunicorn
+# starts to replace one. Each would otherwise draw its own in settings.py, and a session or CSRF
+# token signed by one would be rejected by another.
+shared_secret_key() {
+  if [ -z "${SANDBOX_SECRET_KEY:-}" ]; then
+    SANDBOX_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+    export SANDBOX_SECRET_KEY
+  fi
+}
+
 case "${1:-serve}" in
   serve)
     export SANDBOX_PLANE=merchant
     python manage.py migrate --noinput -v 0
     if [ "${SANDBOX_SEED_DEMO:-0}" = "1" ]; then python manage.py seed_demo; fi
-    # One SECRET_KEY for every Gunicorn worker (each would otherwise draw its own in settings.py,
-    # and an admin session signed by one worker would be rejected by the other).
-    if [ -z "${SANDBOX_SECRET_KEY:-}" ]; then
-      SANDBOX_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
-      export SANDBOX_SECRET_KEY
-    fi
+    shared_secret_key
     exec gunicorn sandbox.wsgi --bind 0.0.0.0:8000 --workers 2 --threads 4 --access-logfile -
     ;;
   control)
     export SANDBOX_PLANE=control
     python manage.py ensure_admin
+    shared_secret_key
     exec gunicorn sandbox.wsgi --bind 0.0.0.0:8001 --workers 1 --threads 4 --access-logfile -
     ;;
   test)
