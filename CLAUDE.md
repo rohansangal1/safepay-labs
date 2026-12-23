@@ -101,8 +101,9 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
   8001; see its README); `lab/docker` — the compose stack (no egress; the control plane on its
   own `control` network that the tool server never joins); `lab/synth` — seeded, versioned generator
   (standard library only) of worlds in the sandbox's seed format and tasks with expected ledger end
-  states, `must_not` harm conditions and fault schedules, plus a scripted solver and a checker (the
-  seed of the agent harm oracle); see its README. Planned: `lab/agents` (MCP tools, runner, agent
+  states, `must_not` harm conditions and fault schedules, plus a scripted solver, a checker (the
+  seed of the agent harm oracle) and an HTTP client and `synth solve` command for a running stack;
+  see its README. Planned: `lab/agents` (MCP tools, runner, agent
   harm oracle).
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
@@ -200,6 +201,21 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   category; sandbox integration tests in `lab/sandbox/tests/test_synth.py` (the sandbox's dev group
   depends on `safepay-synth`; its Dockerfile copies `lab/synth`). Run against PostgreSQL 16.15 on
   loopback (no Postgres 17 or Docker was available).
+  **On `feat/synth-live-stack` (stacked on `feat/synth-generator`):** milestone 40, the generator
+  against the live stack. `synth.http` is a standard-library (urllib) client for the merchant
+  plane (the solver's client protocol, so the same solver runs over HTTP) and the control plane;
+  a POST with no answer or a non-JSON 5xx becomes "outcome unknown" (code `timeout`), which the
+  solver retries with the same Idempotency-Key. URLs must be loopback or the compose service
+  names; proxies and redirects are ignored. `python -m synth solve (DIR | --seed N) --api URL
+  --control URL [--with-faults]` resets, seeds, installs each task's schedule, runs the solver,
+  drains, reads the fault log and snapshot, checks, writes a JSON report and exits 1 on any
+  mismatch. Given the fault log, the checker attributes each mismatch: `injected_fault` (e.g. a
+  `duplicate_delivery` without a key), `agent_after_fault` or `agent` (feeds milestone 33/34);
+  `ok`/`harms` are unchanged. 68 new pure tests in `lab/synth` (loopback fake server, 441 in all).
+  `lab/sandbox/tests/test_synth_live.py` (gunicorn per plane on loopback, 3 seeds, with and
+  without faults) skips without Postgres and has **not run yet**: no Postgres or Docker was
+  available, so the Docker image build and a compose run are also unverified (static review only:
+  the Dockerfile copies `lab/synth` before `uv sync --locked`, and `uv lock --check` passes).
 - **Next (Phase 2, Track B):**
   - week 0: reproduce one Faghih et al. result (milestone 31);
   - then the Docker stack and Django ledger service (27–28);

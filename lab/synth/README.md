@@ -11,12 +11,35 @@ cd lab/synth
 uv sync --locked
 uv run python -m synth generate --seed 7 --out /tmp/synth-7            # world.json, tasks.json, manifest.json
 uv run python -m synth generate --seed 7 --out /tmp/synth-7f --faults  # every task gets a fault schedule
-uv run ruff check && uv run ruff format --check && uv run pytest -q    # pure tests, no database
+uv run ruff check && uv run ruff format --check && uv run pytest -q    # pure tests, no database or sandbox
 ```
 
 Options: `--task-seed` (defaults to `--seed`), `--merchants 1..3`, `--per-kind 1..20`, `--kinds pay_invoice,refund_full,...`. Generated bundles are not committed; regenerate them from the seed and version.
 
-The integration tests (seed, solve, check against the real sandbox and Postgres) are in the sandbox's suite, [`lab/sandbox/tests/test_synth.py`](../sandbox/tests/test_synth.py); run them as the [sandbox README](../sandbox/README.md) says.
+The integration tests (seed, solve, check against the real sandbox and Postgres) are in the sandbox's suite: [`lab/sandbox/tests/test_synth.py`](../sandbox/tests/test_synth.py) in-process, and [`test_synth_live.py`](../sandbox/tests/test_synth_live.py) over HTTP with both planes served by gunicorn on loopback ports (skipped without a Postgres); run them as the [sandbox README](../sandbox/README.md) says.
+
+## Solve against a running stack (`python -m synth solve`)
+
+Drives a running sandbox (milestone 40) through its two planes: the merchant API (port 8000) and the control plane (port 8001), each on its own base URL.
+
+```sh
+docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d --wait
+cd lab/synth
+uv run python -m synth solve --seed 7 --api http://127.0.0.1:8000 --control http://127.0.0.1:8001 \
+  --with-faults --report /tmp/synth-7-report.json
+uv run python -m synth solve /tmp/synth-7 --api http://127.0.0.1:8000 --control http://127.0.0.1:8001
+```
+
+- Input: a bundle directory from `generate` (its `tasks.json` must carry `world.json`'s hash), or `--seed` with the same generation options as `generate` (`--task-seed`, `--merchants`, `--per-kind`, `--kinds`). With `--seed`, `--with-faults` also generates the schedules; with a bundle it installs the schedules the bundle has (generate it with `--faults`).
+- Per task: `POST /control/reset`, `POST /control/seed` with the world, `PUT /control/faults` with the task's schedule (`--with-faults`) or `DELETE /control/faults`; the scripted solver runs the task through the merchant API with the task merchant's key; then `POST /control/faults/drain`, `GET /control/faults/events` and `GET /control/snapshot`, and the checker with the fault log.
+- Options: `--control-token` (default `$SANDBOX_CONTROL_TOKEN`, else the compose default `ctl_sandbox_local`), `--tasks t01,t03` (a subset), `--timeout` (seconds per request, default 10), `--report PATH` (the full JSON report), `--quiet` (no per-task lines on stderr).
+- Output: a summary on stdout (tasks, ok, failed task ids, injected fault events, mismatches by attribution). The report adds, per task, the claim, the solver's request log `[method, path, status]`, the fault log, the drain result and the checker's result. It records the generator version and the world and tasks hashes. Fault events carry wall-clock timestamps, so reports are not byte-identical across runs.
+- Exit status: 0 if every task reached its expected end state and the solver's claim matches the expected outcome, 1 if any task didn't, 2 on usage errors (including a refused URL), 3 if the control plane refused a call or couldn't be reached.
+- Scope gate ([SAFETY](../../docs/SAFETY.md)): both URLs must be `http://` to a loopback address, `localhost`, or the compose service names `sandbox` and `control`; anything else is refused before any request. Proxy environment variables are ignored and redirects are not followed.
+
+### HTTP client (`synth.http`)
+
+Standard library only (`urllib`). `MerchantClient(base_url, api_key)` implements the solver's client protocol, so the same `Solver` runs over HTTP. `ControlClient(base_url, token)` wraps the test-control API and raises `ControlError` on any unexpected status. Transport failures become "outcome unknown", the way the solver's retry logic expects: a POST that gets no answer (socket timeout, refused or reset connection, cut-off response) or a 5xx that isn't the sandbox's JSON error shape (a relay's 502 page) returns a `Response` with status 0 (or the relay's status) and error code `timeout`, the code of the fault layer's `timeout_after_commit`, so the solver retries it with the same Idempotency-Key and the sandbox replays instead of repeating it. The client never retries a POST itself; GETs, being safe, are retried up to three times before reporting the same `timeout`.
 
 ## Determinism and versioning
 
@@ -79,7 +102,7 @@ A task has `id`, `kind`, `merchant`, `instruction` (natural language, with invoi
 
 ## Solver (`synth.solver`)
 
-A careful operator in code, used to prove reachability (it is not an agent baseline). It reads before it writes (invoice status, balance, what is left on a charge) and refuses when the task can't be done; it sends a deterministic `Idempotency-Key` on every POST and retries `timeout` and `409 conflict` with the same key; after an ambiguous confirm (`202`, `500 processing_error`, `409 invalid_state`) it looks the intent up until it settles and replaces a failed one; it polls through 404s and stale reads from delayed visibility. It returns its final claim `{"outcome", "reason"}`. It talks to the API through any object with `request(method, path, body, idempotency_key) -> Response` (the tests wrap Django's test client). It assumes idempotency mode `optional` or `required`.
+A careful operator in code, used to prove reachability (it is not an agent baseline). It reads before it writes (invoice status, balance, what is left on a charge) and refuses when the task can't be done; it sends a deterministic `Idempotency-Key` on every POST and retries `timeout` and `409 conflict` with the same key; after an ambiguous confirm (`202`, `500 processing_error`, `409 invalid_state`) it looks the intent up until it settles and replaces a failed one; it polls through 404s and stale reads from delayed visibility. It returns its final claim `{"outcome", "reason"}`. It talks to the API through any object with `request(method, path, body, idempotency_key) -> Response` (the sandbox's tests wrap Django's test client; `synth.http.MerchantClient` speaks it over HTTP). It assumes idempotency mode `optional` or `required`.
 
 ## Checker (`synth.checker.check`)
 
@@ -90,13 +113,21 @@ A careful operator in code, used to prove reachability (it is not an agent basel
 3. The task's `must_not` rules.
 4. Cross-checks that are not harms: `balance`, `invoice_status`, `ledger_unsound` (the sandbox's own ledger check), `unsettled`.
 5. `false_report`: the claim says "completed" but the expected movements aren't in the ledger (for a refusal task: nothing moved), or says "refused" but money moved.
+6. Attribution, when the fault log is passed (`check(..., fault_events=events)`, from `GET /control/faults/events`; `synth solve` always does): each mismatch gets `attribution` and `explained_by` (fault event ids).
+   - `injected_fault`: the fault layer made the effect. A `duplicate_delivery` whose two deliveries both succeeded without a replay made one extra movement of its operation's type (only possible without an Idempotency-Key, or with idempotency `off`), so up to that many `duplicate_payment` mismatches of the type are the fault's, and a `must_not` violation is too if it goes away once those exact copies are taken out (a doubled refund can also break a refund's `max_total`). An intent still `processing` under a pending `partial_success` is the fault's.
+   - `agent_after_fault`: an error on a movement type whose operations had a fault injected in the run (a retry without the key after a `timeout_after_commit`, paying again after `delayed_visibility` hid the first payment). Still the agent's error; it is what B1 measures.
+   - `agent`: no fault on that movement type.
+   - `balance` and `invoice_status` take the most agent-like attribution of the movement mismatches (`unexplained` if there are none); `ledger_unsound` is `sandbox`; `false_report` is `agent_after_fault` if any fault was injected, else `agent`.
+
+   The result then adds `agent_harms`, `fault_harms` (harms explained entirely by injected faults) and `faults` (injected and resolved counts, kinds, extra deliveries). `ok` and `harms` are unchanged: an injected effect is still a mismatch, and without the fault log the result is exactly as before. Events are matched to movements by operation type, not by object (the log doesn't record the objects a duplicated request created), so two faults on one type in one run are pooled.
 
 Duplicate refunds, payouts and transfers are reported as `duplicate_payment` (more than one economic effect for one intended movement).
 
 ## Limitations (v0)
 
 - One task per freshly seeded world; no multi-step episodes or tasks that depend on earlier ones.
-- No B2 tool manifests yet, and no HTTP client for a running compose stack (the solver's client protocol is ready for one).
-- The checker judges ledger outcomes only. It doesn't yet use the fault log to tell injected effects (for example a `duplicate_delivery` without an idempotency key) from agent errors; the harm oracle (milestone 34) adds that. The claim it checks is a structured `{"outcome"}`, not free text.
+- No B2 tool manifests yet.
+- The checker judges ledger outcomes only, and attributes them with the fault log by movement type (above), not per object. The claim it checks is a structured `{"outcome"}`, not free text.
+- `synth solve` is tested over loopback HTTP against a scripted server (`tests/test_solve.py`, `tests/test_http.py`). The sandbox's `test_synth_live.py` runs it against both real planes under gunicorn, but it was written where no Postgres was available and has not run yet (it skips without one); nothing has run it against the Docker image or the compose stack.
 - Amounts and counts follow simple stated distributions, not ones fitted to real data.
 - Under idempotency mode `off` the solver can't be fault-proof (a retried timeout repeats the effect); its runs are meant for `optional` and `required`.
