@@ -55,6 +55,13 @@ IDEMPOTENCY_MODE = os.environ.get("SANDBOX_IDEMPOTENCY", "optional")
 if IDEMPOTENCY_MODE not in {"off", "optional", "required"}:
     raise ImproperlyConfigured("SANDBOX_IDEMPOTENCY must be off, optional or required")
 
+# The test-control API's bearer token (reset, seed, fault schedules, full ledger reads). Empty
+# switches the control API off. It must start with ctl_, so it can never be a merchant key (sk_),
+# and the API refuses it as one anyway. Only the harness holds it, never the tool server or agents.
+CONTROL_TOKEN = os.environ.get("SANDBOX_CONTROL_TOKEN", "")
+if CONTROL_TOKEN and not CONTROL_TOKEN.startswith("ctl_"):
+    raise ImproperlyConfigured("SANDBOX_CONTROL_TOKEN must start with ctl_")
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -63,6 +70,8 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "ledger",
+    "faults",
+    "control",
 ]
 
 MIDDLEWARE = [

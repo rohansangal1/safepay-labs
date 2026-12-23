@@ -35,6 +35,9 @@ services:
       SANDBOX_DATABASE_URL: *db-url
       SANDBOX_IDEMPOTENCY: ${SANDBOX_IDEMPOTENCY:-optional}
       SANDBOX_SEED_DEMO: ${SANDBOX_SEED_DEMO:-1}
+      # The harness's test-control token (README). Not a secret: the stack has no egress and only
+      # synthetic data. Never pass it to the tool server or the agent runner.
+      SANDBOX_CONTROL_TOKEN: ${SANDBOX_CONTROL_TOKEN:-ctl_sandbox_local}
     depends_on:
       db:
         condition: service_healthy

@@ -10,6 +10,8 @@ import threading
 import pytest
 from django.db import connection
 
+from faults import engine
+from faults.models import FaultEvent, FaultMask
 from ledger import services
 from ledger.models import Account, PaymentIntent
 
@@ -125,3 +127,49 @@ def test_pay_and_a_settlement_on_shared_accounts_do_not_deadlock(committed_world
         )
         assert results == [PaymentIntent.Status.SUCCEEDED] * 2
     assert services.check_ledger() == []
+
+
+def test_fault_counters_are_shared_by_concurrent_requests(committed_world):
+    """Rule counters live under a row lock, so concurrent requests are numbered once each and an
+    occurrence fires exactly once, whichever thread gets it."""
+    w = committed_world
+    engine.install(
+        {"seed": 1, "rules": [{"id": "s", "kind": "stale_conflict", "occurrences": [3, 5]}]}
+    )
+    responses = run_together(
+        lambda i: Api().post("refunds", {"charge": w.charge.public_id, "amount": 100})
+    )
+    assert sorted(r.status_code for r in responses) == [201] * (THREADS - 2) + [409] * 2
+    assert engine.current().requests_seen == THREADS
+    assert sorted(FaultEvent.objects.values_list("match_index", flat=True)) == [3, 5]
+    w.charge.refresh_from_db()
+    assert w.charge.amount_refunded == 100 * (THREADS - 2)
+    assert services.check_ledger() == []
+
+
+def test_concurrent_reads_consume_a_mask_without_errors(committed_world):
+    """Masked reads lock the merchant's masks, so racing GETs each take one read and the last one
+    deletes the mask instead of counting it below zero."""
+    w = committed_world
+    api = Api()
+    for _ in range(5):
+        engine.install(
+            {
+                "seed": 1,
+                "rules": [
+                    {
+                        "id": "v",
+                        "kind": "delayed_visibility",
+                        "operation": "create_payment_intent",
+                        "occurrences": [1],
+                        "hide_for_reads": 2,
+                    }
+                ],
+            }
+        )
+        created = api.post("payment_intents", {"payee": w.payee.public_id, "amount": 10})
+        assert created.status_code == 201
+        responses = run_together(lambda i: Api().get("payment_intents"))
+        assert {r.status_code for r in responses} == {200}
+        assert not FaultMask.objects.exists()
+        engine.clear()

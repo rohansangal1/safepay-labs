@@ -29,7 +29,7 @@ Vulnerability work stays confined to owned and locally run open-source software
 |---|---|---|---|
 | PIAS engine, checks, harm oracle | TypeScript, Node type stripping, zero deps | `packages/` | Built |
 | Reference checkout, fake provider | TypeScript, `node:sqlite` | `lab/emulator`, `lab/subjects/reference` | Built |
-| Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built (fault layer to do) |
+| Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built, with fault layer and test-control API |
 | Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | New |
 | Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | New |
 | Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | New |
