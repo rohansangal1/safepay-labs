@@ -5,12 +5,18 @@ from dataclasses import dataclass
 import pytest
 from django.db import connection
 from django.test import Client
+from django.test.client import ClientHandler
 from hypothesis import settings
 
 from ledger import services
 from ledger.models import Account, Charge, Invoice, Party
 
 MERCHANT_KEY = "sk_sandbox_test"
+
+# The two planes' URLconfs (settings.PLANE_URLCONFS). Each test client speaks to one plane, as the
+# merchant (port 8000) and control (port 8001) processes do in the compose stack.
+MERCHANT_URLCONF = "sandbox.urls"
+CONTROL_URLCONF = "sandbox.control_urls"
 
 # In containers and CI there is nowhere to keep Hypothesis's example database.
 settings.register_profile("ephemeral", database=None)
@@ -72,11 +78,35 @@ def balance(account: Account) -> int:
     return account.balance
 
 
+class PlaneHandler(ClientHandler):
+    """Serve every request with one plane's URLconf. Django resolves `request.urlconf` per
+    request and per thread, so the concurrency tests can use both planes at once."""
+
+    def __init__(self, urlconf: str, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.urlconf = urlconf
+
+    def get_response(self, request):
+        request.urlconf = self.urlconf
+        return super().get_response(request)
+
+
+class PlaneClient(Client):
+    """A test client for one plane, as if connected to that plane's port."""
+
+    def __init__(self, urlconf: str, **defaults):
+        super().__init__(**defaults)
+        self.handler = PlaneHandler(urlconf)
+
+
 class Api:
-    """A Django test client that speaks the sandbox's JSON API as one merchant."""
+    """A Django test client that speaks the sandbox's JSON API as one merchant, on the merchant
+    plane."""
+
+    urlconf = MERCHANT_URLCONF
 
     def __init__(self, key: str = MERCHANT_KEY):
-        self.client = Client()
+        self.client = PlaneClient(self.urlconf)
         self.key = key
 
     def _headers(self, idempotency_key: str | None) -> dict:
@@ -106,10 +136,12 @@ CONTROL_TOKEN = "ctl_test"
 
 
 class Control:
-    """A Django test client for the test-control API."""
+    """A Django test client for the test-control API, on the control plane."""
+
+    urlconf = CONTROL_URLCONF
 
     def __init__(self, token: str | None = CONTROL_TOKEN):
-        self.client = Client()
+        self.client = PlaneClient(self.urlconf)
         self.token = token
 
     def _headers(self) -> dict:

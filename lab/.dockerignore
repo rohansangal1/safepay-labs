@@ -8,5 +8,7 @@
 emulator
 subjects
 docker
+!docker/compose.yml
+!docker/compose.inspect.yml
 *.ts
 package.json
