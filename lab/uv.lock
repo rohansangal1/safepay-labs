@@ -1,10 +1,11 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [manifest]
 members = [
     "safepay-sandbox",
+    "safepay-synth",
 ]
 
 [[package]]
@@ -270,6 +271,7 @@ dev = [
     { name = "pytest-django" },
     { name = "pyyaml" },
     { name = "ruff" },
+    { name = "safepay-synth" },
 ]
 
 [package.metadata]
@@ -285,6 +287,26 @@ dev = [
     { name = "pytest", specifier = ">=8.3,<10" },
     { name = "pytest-django", specifier = ">=4.9,<5" },
     { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "ruff", specifier = ">=0.7,<1" },
+    { name = "safepay-synth", editable = "synth" },
+]
+
+[[package]]
+name = "safepay-synth"
+version = "0.1.0"
+source = { editable = "synth" }
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8.3,<10" },
     { name = "ruff", specifier = ">=0.7,<1" },
 ]
 
