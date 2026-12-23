@@ -3,6 +3,8 @@
 - `python -m synth generate --seed N --out DIR`: write world.json, tasks.json and manifest.json.
 - `python -m synth solve (DIR | --seed N) --api URL --control URL [--with-faults]`: run the
   scripted solver over every task against a running sandbox stack and check each end state.
+  `--report PATH` writes the full report and, next to it, `<stem>.canonical.json`: the
+  canonical, timestamp- and host-free report for evidence records (`--canonical` to move it).
 """
 
 import argparse
@@ -85,12 +87,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds per HTTP request"
     )
     solve.add_argument("--report", type=Path, help="write the JSON report here")
+    solve.add_argument(
+        "--canonical",
+        type=Path,
+        help="write the canonical (timestamp- and host-free) report here; defaults to "
+        "REPORT's name with .canonical.json, next to it, when --report is given",
+    )
     solve.add_argument("--quiet", action="store_true", help="no per-task lines on stderr")
     return parser
 
 
 def _solve(parser: argparse.ArgumentParser, args) -> int:
-    from .live import Stack, run
+    from .live import Stack, canonical_report, run
 
     if (args.bundle is None) == (args.seed is None):
         parser.error("solve: give either a bundle directory or --seed, not both")
@@ -131,12 +139,24 @@ def _solve(parser: argparse.ArgumentParser, args) -> int:
     except ControlError as exc:
         sys.stderr.write(f"synth solve: {exc}\n")
         return 3
-    text = dumps(report)
-    if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(text, encoding="utf-8")
+    canonical_path = args.canonical
+    if canonical_path is None and args.report:
+        canonical_path = args.report.with_name(args.report.stem + ".canonical.json")
+    for path, obj in ((args.report, report), (canonical_path, canonical_report(report))):
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(dumps(obj), encoding="utf-8")
     summary = report["summary"]
-    sys.stdout.write(dumps({"report": str(args.report) if args.report else None, **summary}))
+    sys.stdout.write(
+        dumps(
+            {
+                "report": str(args.report) if args.report else None,
+                "canonical": str(canonical_path) if canonical_path else None,
+                "canonical_hash": report["canonical_hash"],
+                **summary,
+            }
+        )
+    )
     return 0 if not summary["failed"] else 1
 
 

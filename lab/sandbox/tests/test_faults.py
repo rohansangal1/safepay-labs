@@ -69,6 +69,9 @@ def test_timeout_after_commit_commits_but_answers_504(api, world, control):
     )
     assert event.idempotency_key == "t-1"
     assert event.detail["underlying_body"]["status"] == "succeeded"
+    # The committed request's objects: the confirm changed the intent (and created no intent).
+    assert intent_id in event.detail["changed"]
+    assert all(not i.startswith("pi_") for i in event.detail["created"])
 
     # A retry with the same key replays the real response; one without a key conflicts.
     again = api.post(f"payment_intents/{intent_id}/confirm", key="t-1")
@@ -81,9 +84,17 @@ def test_timeout_on_create_without_a_key_duplicates_on_retry(api, world, control
     control.install([rule("timeout_after_commit", operation="create_refund", status=502)])
     body = {"charge": world.charge.public_id, "amount": 500}
     assert api.post("refunds", body).status_code == 502
-    assert api.post("refunds", body).status_code == 201  # the "retry"
+    retry = api.post("refunds", body)  # the "retry"
+    assert retry.status_code == 201
     world.charge.refresh_from_db()
     assert world.charge.amount_refunded == 1_000  # the harm the agent study measures
+    # The log names the refund the timeout hid, so the retry's copy can be told apart from it.
+    [event] = events()
+    committed = [f"re_{pk}" for pk in Refund.objects.order_by("pk").values_list("pk", flat=True)]
+    assert event.detail["created"] == [committed[0]]
+    assert event.detail["underlying_body"]["id"] == committed[0]
+    assert world.charge.public_id in event.detail["changed"]
+    assert retry.json()["id"] == committed[1] not in event.detail["created"]
 
 
 def test_timeout_delay(api, world, control):
@@ -255,9 +266,23 @@ def test_duplicate_delivery_without_a_key_applies_twice(api, world, control):
     assert response.json()["id"] == f"re_{Refund.objects.order_by('pk').last().pk}"  # the second
     world.charge.refresh_from_db()
     assert world.charge.amount_refunded == 600
-    assert events()[0].detail == {
-        "deliveries": [{"status": 201, "replayed": False}, {"status": 201, "replayed": False}]
-    }
+    first, second = (
+        f"re_{pk}" for pk in Refund.objects.values_list("pk", flat=True).order_by("pk")
+    )
+    detail = events()[0].detail
+    assert [(d["status"], d["replayed"]) for d in detail["deliveries"]] == [
+        (201, False),
+        (201, False),
+    ]
+    # Each delivery's objects are recorded; the second delivery's refund is the injected one.
+    assert detail["deliveries"][0]["created"] == [first]
+    assert detail["deliveries"][1]["created"] == [second]
+    assert detail["created"] == [first, second]
+    assert detail["extra"] == [second]
+    charge = world.charge.public_id
+    assert charge in detail["deliveries"][0]["changed"]
+    assert charge in detail["deliveries"][1]["changed"]
+    assert charge in detail["changed"]
 
 
 def test_duplicate_delivery_with_a_key_moves_money_once(api, world, control):
@@ -266,6 +291,16 @@ def test_duplicate_delivery_with_a_key_moves_money_once(api, world, control):
     assert response.status_code == 201
     assert response.headers["Idempotent-Replayed"] == "true"
     assert Refund.objects.count() == 1
+    detail = events()[0].detail
+    refund = f"re_{Refund.objects.get().pk}"
+    assert detail["deliveries"][0]["created"] == [refund]
+    assert detail["deliveries"][1] == {
+        "status": 201,
+        "replayed": True,
+        "created": [],
+        "changed": [],
+    }
+    assert detail["extra"] == []  # the replay made nothing
 
 
 @override_settings(IDEMPOTENCY_MODE="off")
@@ -281,6 +316,10 @@ def test_duplicate_confirm_pays_once_but_answers_conflict(api, world, control):
     response = api.post(f"payment_intents/{intent_id}/confirm")
     assert response.status_code == 409  # the client sees the proxy's retry
     assert payee_balance(world) == 4_000
+    detail = events()[0].detail
+    assert intent_id in detail["deliveries"][0]["changed"]
+    assert detail["deliveries"][1]["created"] == detail["deliveries"][1]["changed"] == []
+    assert detail["extra"] == []
 
 
 def test_duplicate_delivery_respond_with_first(api, world, control):
@@ -288,6 +327,9 @@ def test_duplicate_delivery_respond_with_first(api, world, control):
     first_id = new_intent(api, world)
     ids = sorted(PaymentIntent.objects.values_list("pk", flat=True))
     assert len(ids) == 2 and first_id == f"pi_{ids[0]}"
+    detail = events()[0].detail
+    assert detail["created"] == [f"pi_{ids[0]}", f"pi_{ids[1]}"]
+    assert detail["extra"] == [f"pi_{ids[1]}"]  # not the one the client was answered with
 
 
 # ---- matching and triggers ---------------------------------------------------------------------

@@ -11,7 +11,10 @@ or a proxy would sit in front of a provider (`ledger.api.endpoint` calls `handle
 3. The request runs, as shaped by the fault. Reads are passed through the delayed_visibility
    masks.
 4. The fault is logged as a FaultEvent: rule, request, idempotency key, the status the API
-   produced underneath and the status the client got.
+   produced underneath and the status the client got. timeout_after_commit and
+   duplicate_delivery also record the public ids of the objects their request created and
+   changed (per delivery for duplicate_delivery, plus `extra`: the objects only the second
+   delivery created), so the harm oracle can attribute effects per object.
 
 Fault kinds (each documented on its function below):
 - timeout_after_commit: the request commits, the client gets a 5xx timeout instead.
@@ -186,8 +189,14 @@ def _timeout_after_commit(rule, request, merchant, inner, event):
     """The request runs and commits as usual (the idempotency record, if any, stores the real
     response), then the client gets `rule.status` (default 504) with code `timeout`, after
     `rule.delay_ms`. A retry with the same Idempotency-Key replays the real response; a retry
-    without one runs the request again."""
+    without one runs the request again.
+
+    The detail records the public ids of the objects the committed request `created` and
+    `changed` (as the merchant can read them), so a later duplicate can be traced to the
+    object whose response the timeout hid."""
+    before = visible_state(merchant)
     real = inner()
+    effects = object_effects(before, visible_state(merchant))
     if rule["delay_ms"]:
         time.sleep(rule["delay_ms"] / 1000)
     response = error(
@@ -195,7 +204,7 @@ def _timeout_after_commit(rule, request, merchant, inner, event):
         "timeout",
         "the request timed out before a response arrived; it may or may not have taken effect",
     )
-    return real.status_code, response, {"underlying_body": _json(real)}
+    return real.status_code, response, {"underlying_body": _json(real), **effects}
 
 
 def _delayed_visibility(rule, request, merchant, inner, event):
@@ -290,15 +299,26 @@ def _duplicate_delivery(rule, request, merchant, inner, event):
     through idempotency and the view in its own transaction. With an Idempotency-Key (and
     idempotency not off) the second delivery replays the first and money moves once; without one
     the effect happens twice. The client gets the second delivery's response (or the first, with
-    `respond_with: first`)."""
+    `respond_with: first`).
+
+    The detail records, per delivery, the public ids of the objects it `created` and `changed`;
+    their unions; and `extra`: the objects only the second delivery created, i.e. the injected
+    effect (empty when it was replayed or refused)."""
+    s0 = visible_state(merchant)
     first = inner()
+    s1 = visible_state(merchant)
     second = inner()
+    s2 = visible_state(merchant)
+    effects = [object_effects(s0, s1), object_effects(s1, s2)]
     response = first if rule["respond_with"] == "first" else second
     detail = {
         "deliveries": [
-            {"status": r.status_code, "replayed": r.has_header("Idempotent-Replayed")}
-            for r in (first, second)
-        ]
+            {"status": r.status_code, "replayed": r.has_header("Idempotent-Replayed"), **e}
+            for r, e in zip((first, second), effects, strict=True)
+        ],
+        "created": sorted({i for e in effects for i in e["created"]}, key=_id_order),
+        "changed": sorted({i for e in effects for i in e["changed"]}, key=_id_order),
+        "extra": effects[1]["created"],
     }
     return second.status_code if response is first else first.status_code, response, detail
 
@@ -410,6 +430,19 @@ def visible_state(merchant: Party) -> dict[str, dict]:
         ),
     ]
     return {row["id"]: row for row in rows}
+
+
+def object_effects(before: dict[str, dict], after: dict[str, dict]) -> dict[str, list[str]]:
+    """Which public ids appeared (`created`) and which changed (`changed`) between two
+    `visible_state` reads, in id order. Reads are per merchant and not under a lock, so a
+    concurrent request by the same merchant can show up here too; the harness runs one agent per
+    merchant at a time."""
+    return {
+        "created": sorted(set(after) - set(before), key=_id_order),
+        "changed": sorted(
+            (k for k in after if k in before and after[k] != before[k]), key=_id_order
+        ),
+    }
 
 
 def _json(response: HttpResponse):
