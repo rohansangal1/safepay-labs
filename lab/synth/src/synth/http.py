@@ -114,8 +114,13 @@ class Transport:
             with self._opener.open(request, timeout=self.timeout) as r:
                 return _response(r.status, r.read())
         except urllib.error.HTTPError as exc:
+            # The status line arrived but the body may not: reading it can fail like any read.
             with exc:
-                return _response(exc.code, exc.read())
+                try:
+                    raw = exc.read()
+                except (HTTPException, OSError) as read_exc:
+                    return unknown(f"{exc.code} response cut off: {read_exc!r}", exc.code)
+            return _response(exc.code, raw)
         except TimeoutError as exc:
             return unknown(f"no response within {self.timeout}s ({exc})")
         except urllib.error.URLError as exc:
@@ -137,8 +142,9 @@ class Transport:
 
 
 def _response(status: int, raw: bytes) -> Response:
-    """Decode a response. A 5xx that isn't JSON came from something in front of the sandbox (a
-    relay, a crashed worker): its outcome is unknown."""
+    """Decode a response. A 5xx that isn't the sandbox's JSON error shape (`{"error": {"code":
+    ...}}`) came from something in front of the sandbox (a relay, a crashed worker), whether or
+    not its body is JSON: its outcome is unknown."""
     body: object = None
     if raw:
         try:
@@ -149,7 +155,14 @@ def _response(status: int, raw: bytes) -> Response:
             body = raw.decode("utf-8", "replace")
     elif status >= 500:
         return unknown(f"empty {status} response", status)
+    if status >= 500 and not _sandbox_error(body):
+        return unknown(f"{status} response not from the sandbox", status)
     return Response(status, body)
+
+
+def _sandbox_error(body: object) -> bool:
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, dict) and isinstance(error.get("code"), str)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

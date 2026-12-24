@@ -12,7 +12,7 @@ from synth.http import (
     Transport,
     check_scope,
 )
-from synth.solver import Solver
+from synth.solver import Solver, SolverError
 
 # ---- scope gate ------------------------------------------------------------------------------
 
@@ -144,6 +144,24 @@ def test_a_non_json_5xx_is_outcome_unknown(server, status):
     assert (r.status, r.code) == (status, UNKNOWN)
 
 
+@pytest.mark.parametrize("status", [200, 402, 504])
+def test_a_body_cut_off_is_outcome_unknown(server, status):
+    server.scripted.on("POST", "/v1/payouts", ("truncate", status, b'{"error": {"co'))
+    r = MerchantClient(server.url, "sk").request("POST", "/v1/payouts", {}, "k")
+    assert r.code == UNKNOWN and r.status in (0, status)
+    assert r.body["error"]["type"] == "transport_error"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"message": "Bad Gateway"}, {"error": "upstream timed out"}, {"error": {"type": "x"}}, []],
+)
+def test_a_json_5xx_not_in_the_sandbox_error_shape_is_outcome_unknown(server, body):
+    server.scripted.on("POST", "/v1/payouts", ("json", 502, body))
+    r = MerchantClient(server.url, "sk").request("POST", "/v1/payouts", {}, "k")
+    assert (r.status, r.code) == (502, UNKNOWN)
+
+
 def test_a_non_json_4xx_keeps_its_text(server):
     server.scripted.on("GET", "/v1/nowhere", ("raw", 404, b"Not Found"))
     r = MerchantClient(server.url, "sk").request("GET", "/v1/nowhere")
@@ -238,3 +256,21 @@ def test_control_client_raises_on_refusals_and_unreachable(server, closed_port):
         ControlClient(server.url, "ctl").seed({})
     with pytest.raises(ControlError, match="0 timeout"):
         ControlClient(closed_port, "ctl", timeout=1).reset()
+
+
+def test_solver_turns_a_failed_balance_read_into_a_solver_error(server):
+    server.scripted.default = ("drop",)
+    solver = Solver(MerchantClient(server.url, "sk"), {"m1.available": "acct_1"})
+    with pytest.raises(SolverError, match="GET /v1/accounts: 0 timeout"):
+        solver._balance("m1.available")
+
+
+def test_solver_turns_an_error_while_polling_an_intent_into_a_solver_error(server):
+    server.scripted.on("POST", "/v1/payment_intents", ("json", 201, {"id": "pi_1"}))
+    pending = {"id": "pi_1", "status": "processing"}
+    server.scripted.on("POST", "/v1/payment_intents/pi_1/confirm", ("json", 202, pending))
+    forbidden = {"error": {"type": "auth", "code": "forbidden", "message": "x"}}
+    server.scripted.on("GET", "/v1/payment_intents/pi_1", ("json", 403, forbidden))
+    solver = Solver(MerchantClient(server.url, "sk"), {})
+    with pytest.raises(SolverError, match="pi_1: 403 forbidden"):
+        solver.pay("t01", "inv_1", "payee_1", 100, "acct_1", None)

@@ -72,6 +72,14 @@ class Solver:
                 return response
         raise SolverError(f"POST {path} kept failing with {response.status} {response.code}")
 
+    def _data(self, path: str) -> dict:
+        """A read that must succeed: its JSON object, or SolverError (an error body, or the API
+        unreachable after the client's own retries)."""
+        response = self._get(path)
+        if response.status != 200 or not isinstance(response.body, dict):
+            raise SolverError(f"GET {path}: {response.status} {response.code}")
+        return response.body
+
     def _read(self, path: str) -> dict:
         """A detail read, polled through 404s from delayed visibility."""
         for _ in range(self.max_polls):
@@ -86,9 +94,12 @@ class Solver:
         return self.refs[ref]
 
     def _balance(self, account_ref: str) -> int:
-        accounts = self._get("/v1/accounts").body["data"]
+        accounts = self._data("/v1/accounts").get("data") or []
         wanted = self._id(account_ref)
-        return next(a["balance"] for a in accounts if a["id"] == wanted)
+        for account in accounts:
+            if account.get("id") == wanted:
+                return account["balance"]
+        raise SolverError(f"account {wanted} is not in GET /v1/accounts")
 
     # ---- operations ------------------------------------------------------------------------
 
@@ -98,8 +109,10 @@ class Solver:
             response = self._get(f"/v1/payment_intents/{intent_id}")
             if response.status == 404:  # created, not yet visible
                 continue
+            if response.status != 200 or not isinstance(response.body, dict):
+                raise SolverError(f"GET intent {intent_id}: {response.status} {response.code}")
             intent = response.body
-            if intent["status"] in FINAL:
+            if intent.get("status") in FINAL:
                 return intent
         raise SolverError(f"{intent_id} did not settle: {intent.get('status')}")
 

@@ -10,7 +10,8 @@ class Scripted:
     """Answers each request with the next scripted action for its (method, path), or with the
     `default` action. An action is one of:
     ("json", status, body) | ("raw", status, bytes) | ("drop",) | ("sleep", seconds, action) |
-    ("redirect", location)."""
+    ("redirect", location) | ("truncate", status, bytes): headers promising more body than is
+    sent, then the connection closes."""
 
     def __init__(self):
         self.script: dict[tuple[str, str], list[tuple]] = {}
@@ -65,9 +66,13 @@ def _handler(scripted: Scripted):
             data = json.dumps(action[2]).encode() if kind == "json" else action[2]
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(len(data) + (100 if kind == "truncate" else 0)))
             self.end_headers()
             self.wfile.write(data)
+            if kind == "truncate":
+                self.wfile.flush()
+                self.close_connection = True
+                self.connection.close()
             return None
 
         do_GET = do_POST = do_PUT = do_DELETE = _serve
