@@ -4,7 +4,12 @@
 #   docker compose -f lab/docker/compose.yml up --build -d           # sandbox, no ports, no egress
 #   docker compose -f lab/docker/compose.yml --profile test run --rm tests
 #   docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d
-#                                                                     # + admin at 127.0.0.1:8000
+#                                                 # + API at 127.0.0.1:8000, control/admin at :8001
+#
+# Two planes from one image, on separate internal networks (lab/sandbox/README.md):
+#   sandbox  merchant API (:8000) on `sandbox`. The milestone-32 tool server joins only this one.
+#   control  test-control API and admin (:8001) on `control`. Only the harness joins it.
+#   db       Postgres on `data`, which only the two planes and the tests join.
 # The milestone-32/33 tool server and agent runner join this file later.
 name: safepay-sandbox
 
@@ -24,13 +29,15 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    networks: [sandbox]
+    networks: [data]
 
+  # The merchant plane. It has no control token and doesn't route /control/ or /admin/.
   sandbox:
     build:
       context: ..
       dockerfile: sandbox/Dockerfile
     image: safepay-sandbox:dev
+    command: ["serve"]
     environment:
       SANDBOX_DATABASE_URL: *db-url
       SANDBOX_IDEMPOTENCY: ${SANDBOX_IDEMPOTENCY:-optional}
@@ -43,7 +50,28 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    networks: [sandbox]
+    networks: [sandbox, data]
+
+  # The control plane: same image and database, its own process, port and network.
+  control:
+    image: safepay-sandbox:dev
+    command: ["control"]
+    environment:
+      SANDBOX_DATABASE_URL: *db-url
+      # The same mode as the merchant plane, so /control/snapshot reports the mode the run used.
+      SANDBOX_IDEMPOTENCY: ${SANDBOX_IDEMPOTENCY:-optional}
+      # The harness's test-control token (README). Not a secret: the stack has no egress and only
+      # synthetic data. Never pass it to the tool server or the agent runner.
+      SANDBOX_CONTROL_TOKEN: ${SANDBOX_CONTROL_TOKEN:-ctl_sandbox_local}
+    depends_on:
+      sandbox:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [control, data]
 
   tests:
     profiles: [test]
@@ -58,9 +86,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [sandbox]
+    networks: [data]
 
 networks:
-  # internal: no route out of the stack. The sandbox has no egress (SAFETY.md).
+  # All internal: no route out of the stack. The sandbox has no egress (SAFETY.md).
   sandbox:
+    internal: true
+  control:
+    internal: true
+  data:
     internal: true

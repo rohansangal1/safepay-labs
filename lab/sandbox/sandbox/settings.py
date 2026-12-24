@@ -18,7 +18,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # the fallback for manage.py and tests.
 SECRET_KEY = os.environ.get("SANDBOX_SECRET_KEY") or secrets.token_urlsafe(50)
 DEBUG = os.environ.get("SANDBOX_DEBUG") == "1"
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "sandbox"]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "sandbox", "control"]
 
 # Hosts the sandbox may use for its database: loopback and the compose service names.
 LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "postgres"}
@@ -55,6 +55,13 @@ IDEMPOTENCY_MODE = os.environ.get("SANDBOX_IDEMPOTENCY", "optional")
 if IDEMPOTENCY_MODE not in {"off", "optional", "required"}:
     raise ImproperlyConfigured("SANDBOX_IDEMPOTENCY must be off, optional or required")
 
+# The test-control API's bearer token (reset, seed, fault schedules, full ledger reads). Empty
+# switches the control API off. It must start with ctl_, so it can never be a merchant key (sk_),
+# and the API refuses it as one anyway. Only the harness holds it, never the tool server or agents.
+CONTROL_TOKEN = os.environ.get("SANDBOX_CONTROL_TOKEN", "")
+if CONTROL_TOKEN and not CONTROL_TOKEN.startswith("ctl_"):
+    raise ImproperlyConfigured("SANDBOX_CONTROL_TOKEN must start with ctl_")
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -63,6 +70,8 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "ledger",
+    "faults",
+    "control",
 ]
 
 MIDDLEWARE = [
@@ -75,7 +84,16 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
-ROOT_URLCONF = "sandbox.urls"
+# Which plane this process serves (README, "Ports and networks"). Both come from the same image:
+# "merchant" (port 8000) routes only the merchant API, "control" (port 8001) only the harness's
+# test-control API and the admin console. Neither URLconf routes the other's paths, and in compose
+# the control port sits on its own internal network that the tool server never joins.
+PLANE_URLCONFS = {"merchant": "sandbox.urls", "control": "sandbox.control_urls"}
+PLANE = os.environ.get("SANDBOX_PLANE", "merchant")
+if PLANE not in PLANE_URLCONFS:
+    raise ImproperlyConfigured("SANDBOX_PLANE must be merchant or control")
+
+ROOT_URLCONF = PLANE_URLCONFS[PLANE]
 WSGI_APPLICATION = "sandbox.wsgi.application"
 
 TEMPLATES = [

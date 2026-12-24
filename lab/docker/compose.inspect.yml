@@ -1,11 +1,13 @@
-# Override for looking at a running sandbox from this machine: the API and the Django admin on
-# 127.0.0.1:8000 only, plus the `admin` console user.
+# Override for looking at a running sandbox from this machine: the merchant API on 127.0.0.1:8000
+# and the test-control API and Django admin on 127.0.0.1:8001, loopback only, plus the `admin`
+# console user.
 #
-# The sandbox stays on the internal network, with no egress. A separate `inspect` container
-# relays 127.0.0.1:8000 to it with a standard-library TCP forwarder; only that container sits on
-# a normal bridge network (Docker can't publish ports from an internal network).
+# Both planes stay on their internal networks, with no egress. Two relay containers forward the
+# loopback ports to them with a standard-library TCP forwarder, one per plane, so no container
+# joins both the merchant and the control network. Only the relays sit on a normal bridge network
+# (Docker can't publish ports from an internal network).
 services:
-  sandbox:
+  control:
     environment:
       SANDBOX_ADMIN_PASSWORD: ${SANDBOX_ADMIN_PASSWORD:-sandbox}
 
@@ -19,5 +21,16 @@ services:
         condition: service_healthy
     networks: [sandbox, inspect]
 
+  inspect-control:
+    image: safepay-sandbox:dev
+    entrypoint: ["python", "tools/forward.py", "8001", "control:8001"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      control:
+        condition: service_healthy
+    networks: [control, inspect-control]
+
 networks:
   inspect: {}
+  inspect-control: {}

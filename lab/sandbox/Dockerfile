@@ -14,15 +14,20 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /lab
 COPY pyproject.toml uv.lock .python-version ./
 COPY sandbox/pyproject.toml sandbox/
+# The synthetic generator (lab/synth, standard library only) is a workspace member and a dev
+# dependency of the sandbox's tests (tests/test_synth.py), so its source is needed to sync.
+COPY synth/ synth/
 # Dependencies first, from the lockfile only, so code changes don't reinstall them. The dev group
 # stays in so the same image runs the tests.
 RUN cd sandbox && uv sync --locked
 
 COPY sandbox/ sandbox/
+# The compose files, so the image's tests can check the network topology (tests/test_compose.py).
+COPY docker/compose.yml docker/compose.inspect.yml docker/
 WORKDIR /lab/sandbox
 RUN SANDBOX_DATABASE_URL=postgres://x@127.0.0.1/x python manage.py collectstatic --noinput -v 0 \
     && useradd --system --no-create-home sandbox
 USER sandbox
-EXPOSE 8000
+EXPOSE 8000 8001
 ENTRYPOINT ["/lab/sandbox/docker-entrypoint.sh"]
 CMD ["serve"]

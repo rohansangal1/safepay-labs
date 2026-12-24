@@ -29,10 +29,10 @@ Vulnerability work stays confined to owned and locally run open-source software
 |---|---|---|---|
 | PIAS engine, checks, harm oracle | TypeScript, Node type stripping, zero deps | `packages/` | Built |
 | Reference checkout, fake provider | TypeScript, `node:sqlite` | `lab/emulator`, `lab/subjects/reference` | Built |
-| Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built (fault layer to do) |
+| Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built, with fault layer and test-control API (own port and network) |
 | Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | New |
 | Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | New |
-| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | New |
+| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | v0 built (worlds, tasks with expected end states, fault schedules, scripted solver, checker); tool manifests to do |
 | Isolation | Docker + compose, one fresh stack per run, egress allowlist | `lab/docker/` | Sandbox + Postgres built; tool server, runner, allowlist to do |
 | Analysis | Python (uv), pandas, seeded bootstrap | `analysis/` | Built, to extend |
 | Researcher portal | FastAPI gate + static portal, Neon Postgres | `portal/`, `api/`, `site/` | Built, ingest to do |
@@ -67,7 +67,8 @@ tables with cluster bootstrap by task.
   - payment intents with an explicit state machine; refunds, payouts, holds;
   - idempotency keys stored with the original response;
   - a fault layer configured per run;
-  - a test-control API (reset, seed, read ledger) and the Django admin as the inspection console.
+  - a test-control API (reset, seed, read ledger) and the Django admin as the inspection console,
+    served as a separate control plane on a network the tool server can't reach.
 - *Its tests:* property-based tests (Hypothesis) for "the ledger always sums to zero" and "one
   intended payment, one economic effect"; concurrency tests for double submits and hot accounts.
 - *Synthetic generator* (`lab/synth/`), seeded and versioned. Worlds: merchants, customers,

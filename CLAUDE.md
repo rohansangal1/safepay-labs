@@ -96,8 +96,15 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
 - `lab/` — reference checkout, fake provider/signature emulator, assessment harness, seeded defects.
   Track B (ADR 011), one uv workspace rooted at `lab/pyproject.toml` (`lab/uv.lock`):
   `lab/sandbox` — Django + Postgres payments sandbox (double-entry ledger, intents, refunds,
-  payouts, idempotency, read-only admin; see its README); `lab/docker` — the compose stack (no
-  egress). Planned: `lab/agents` (MCP tools, runner, agent harm oracle), `lab/synth` (generator).
+  payouts, idempotency, read-only admin, the per-run fault layer in `faults/` and the harness's
+  token-protected test-control API in `control/`, served as a separate control plane on port
+  8001; see its README); `lab/docker` — the compose stack (no egress; the control plane on its
+  own `control` network that the tool server never joins); `lab/synth` — seeded, versioned generator
+  (standard library only) of worlds in the sandbox's seed format and tasks with expected ledger end
+  states, `must_not` harm conditions and fault schedules, plus a scripted solver, a checker (the
+  seed of the agent harm oracle) and an HTTP client and `synth solve` command for a running stack;
+  see its README. Planned: `lab/agents` (MCP tools, runner, agent
+  harm oracle).
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
   cluster bootstrap, and library exploratory analysis. Reads only; never writes into `data/`.
@@ -133,7 +140,7 @@ npm run library:abstracts # backfill arXiv abstracts into data/library.json
 # Payments sandbox (Docker; lab/sandbox/README.md)
 docker compose -f lab/docker/compose.yml up --build -d --wait   # fresh stack, no ports, no egress
 docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d --wait
-                                                    # + API/admin on 127.0.0.1:8000
+                                                    # + API on 127.0.0.1:8000, control/admin on :8001
 docker compose -f lab/docker/compose.yml --profile test run --rm tests
 docker compose -f lab/docker/compose.yml down   # add -f lab/docker/compose.inspect.yml after an inspect run
 
@@ -163,12 +170,22 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   researcher-only portal ([ADR 008](docs/decisions/008-public-landing-and-researcher-portal.md)).
   Before the portal works in production: provision Neon, run `npm run researcher -- init`, and open
   production in Deployment Protection.
+- **On `main` (PRs #28–#33, merged through #37):** the Track B sandbox, milestones 27–30 and
+  39–41. `lab/sandbox`: Django + Postgres double-entry ledger (deferred journal-completeness
+  triggers, locks in primary-key order), the per-run fault layer (timeout after commit, delayed
+  visibility, partial success, stale conflict, duplicate delivery; seeded, logged with the
+  object ids they created and changed) and the token-protected test-control API, served as a
+  separate control plane (`SANDBOX_PLANE`, port 8001, `control` network; the merchant port
+  returns 404 for `/control/` and `/admin/`). `lab/synth`: the seeded generator (nine task kinds,
+  golden hashes), scripted solver, checker (ADR 011 harms; per-object fault attribution into
+  `injected_fault`, `agent_after_fault`, `agent`), the urllib client for both planes and
+  `python -m synth solve` with a canonical report. 253 sandbox and 467 synth tests; CI runs them
+  against PostgreSQL 17 and builds the compose image with an egress check. Follow-up:
+  milestone 42 (object ids for `partial_success` and `stale_conflict`).
 - **In flight:** reading notes and reproduction of Faghih et al. (milestone 31, `docs/reading/`);
   Google sign-in for the portal (`feat/portal-google-signin`).
 - **Next (Phase 2, Track B):**
-  - the Docker stack and Django ledger service (milestones 27–28);
-  - then the fault layer and control API (29) and the synthetic generator (30);
-  - then the tool server, the runner and the agent harm oracle (32–34), and the B1 pilot (35).
+  - the tool server, the runner and the agent harm oracle (32–34), and the B1 pilot (35).
 
   The deferred Phase 1 items (mutation-based defects, metric v1, harm results in the portal and
   loaders) come back with Track A after the B1 results.

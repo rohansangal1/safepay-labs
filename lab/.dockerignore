@@ -1,4 +1,5 @@
-# Build context is lab/; only the Python sandbox goes into the image.
+# Build context is lab/; only the Python sandbox and the synthetic generator (a dev dependency of
+# its tests) go into the image.
 **/.venv
 **/__pycache__
 **/.pytest_cache
@@ -8,5 +9,7 @@
 emulator
 subjects
 docker
+!docker/compose.yml
+!docker/compose.inspect.yml
 *.ts
 package.json

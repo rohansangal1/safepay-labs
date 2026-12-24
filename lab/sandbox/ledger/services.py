@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from django.db import connection, transaction
-from django.db.models import Sum, Value
+from django.db.models import Q, Sum, Value
 from django.db.models.functions import Coalesce
 
 from .models import (
@@ -159,6 +159,15 @@ def open_account(owner: Party, label: str) -> Account:
 
 def account_of(owner: Party, kind: str, label: str = "main") -> Account:
     return Account.objects.get(owner=owner, kind=kind, label=label)
+
+
+def controlled_accounts(merchant: Party):
+    """The internal accounts a merchant controls: its own and its sellers'."""
+    return (
+        Account.objects.select_related("owner")
+        .filter(Q(owner=merchant) | Q(owner__kind=Party.Kind.SELLER, owner__merchant=merchant))
+        .exclude(kind=Account.Kind.EXTERNAL)
+    )
 
 
 def controls(merchant: Party, account: Account) -> bool:
@@ -352,8 +361,9 @@ def cancel_intent(intent: PaymentIntent) -> PaymentIntent:
 
 @transaction.atomic
 def pay(intent: PaymentIntent) -> PaymentIntent:
-    """Confirm and settle in one step: the sandbox's synchronous provider. The fault layer
-    (milestone 29) will split this to model delayed settlement.
+    """Confirm and settle in one step: the sandbox's synchronous provider. The fault layer's
+    `partial_success` splits it: the API then only confirms, and settlement (or failure) comes
+    later (see `faults.engine`).
 
     Lock order matches `settle_intent`: the intent first, then every account either step touches
     (source, held, payee external) in primary-key order, so a concurrent settlement sharing those
