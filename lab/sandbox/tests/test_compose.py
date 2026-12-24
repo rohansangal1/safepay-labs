@@ -54,6 +54,13 @@ def test_base_file_publishes_no_ports(base):
         assert service.get("network_mode") is None, name
 
 
+def test_both_planes_get_the_same_idempotency_mode(base):
+    # The control plane's snapshot reports the mode; it must be the one the merchant API uses.
+    services = base["services"]
+    merchant = services["sandbox"]["environment"]["SANDBOX_IDEMPOTENCY"]
+    assert services["control"]["environment"].get("SANDBOX_IDEMPOTENCY") == merchant
+
+
 def test_planes_sit_on_separate_networks(base):
     services = base["services"]
     assert networks_of(services["sandbox"]) == {"sandbox", "data"}

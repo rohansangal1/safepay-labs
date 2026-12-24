@@ -452,9 +452,22 @@ def _json(response: HttpResponse):
         return None
 
 
+# The query parameters each list view filters on (ledger/views.py), each named after the field it
+# filters. A view ignores any other parameter and an empty value, so the stale rows do too.
+LIST_FILTERS = {
+    "/v1/invoices": ("status", "number"),
+    "/v1/payment_intents": ("invoice", "status"),
+    "/v1/charges": ("order_ref",),
+}
+
+
 def _matches_filters(row: dict, request: HttpRequest) -> bool:
-    """List filters are query parameters named after the field they filter."""
-    return all(k not in row or str(row[k]) == v for k, v in request.GET.items())
+    """Whether a stale row passes the list's filters, applied as its view applies them."""
+    for name in LIST_FILTERS.get(request.path, ()):
+        value = request.GET.get(name)
+        if value and str(row.get(name)) != value:
+            return False
+    return True
 
 
 @transaction.atomic

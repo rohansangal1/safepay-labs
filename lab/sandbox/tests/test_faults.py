@@ -144,6 +144,21 @@ def test_delayed_visibility_shows_the_old_state_of_changed_objects(api, world, c
     assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 409
 
 
+def test_stale_rows_follow_the_views_filters(api, world, control):
+    # Empty and unknown parameters filter nothing in the list views, so they hide no stale row.
+    intent_id = new_intent(api, world, 30_000, invoice=world.invoice.public_id)
+    control.install(
+        [rule("delayed_visibility", operation="confirm_payment_intent", hide_for_reads=4)]
+    )
+    assert api.post(f"payment_intents/{intent_id}/confirm").json()["status"] == "succeeded"
+
+    for params in ({"status": ""}, {"invoice": "", "status": ""}, {"amount": "1"}):
+        rows = api.get("payment_intents", **params).json()["data"]
+        assert [(r["id"], r["status"]) for r in rows] == [(intent_id, "requires_confirmation")]
+    # A real filter still applies to the stale version.
+    assert api.get("payment_intents", status="succeeded").json()["data"] == []
+
+
 def test_hidden_objects_can_still_be_written(api, world, control):
     control.install(
         [rule("delayed_visibility", operation="create_payment_intent", hide_for_reads=5)]

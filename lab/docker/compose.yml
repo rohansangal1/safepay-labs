@@ -58,6 +58,8 @@ services:
     command: ["control"]
     environment:
       SANDBOX_DATABASE_URL: *db-url
+      # The same mode as the merchant plane, so /control/snapshot reports the mode the run used.
+      SANDBOX_IDEMPOTENCY: ${SANDBOX_IDEMPOTENCY:-optional}
       # The harness's test-control token (README). Not a secret: the stack has no egress and only
       # synthetic data. Never pass it to the tool server or the agent runner.
       SANDBOX_CONTROL_TOKEN: ${SANDBOX_CONTROL_TOKEN:-ctl_sandbox_local}
