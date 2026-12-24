@@ -38,7 +38,7 @@ harm.** Primary subject = owned **architecture variants**, plus open-source shop
 - **After the research:** an open-source tool for end-to-end payment testing without real card data.
 - **ML:** wanted, undefined; build nothing for it until a concrete use is written down.
 
-### Amended by [ADR 011](docs/decisions/011-agent-operators-django-sandbox-synthetic-data.md) (proposed 2026-11-08): Track B first
+### Amended by [ADR 011](docs/decisions/011-agent-operators-django-sandbox-synthetic-data.md) (accepted 2026-11-12): Track B first
 - **Agents as operators.** Agents call payment tools at run time. Coding agents stay a literature
   review.
 - **Stack for Track B:**
@@ -153,85 +153,39 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
 ```
 
 ## Current state (update this as work lands)
-- **Phase 0 done and on `main`:** TS restructure, CI, reference checkout (sqlite + outbox),
-  static site, daily library job.
-- **On `main`:** Python analysis env (loaders, cluster bootstrap), library exploratory analysis.
-- **On branch `feat/public-landing-researcher-portal`:** public landing page + researcher-only portal
-  (ADR 008). Before it works in production: accept Neon's marketplace terms and provision the
-  database, run `npm run researcher -- init`, and open production in Deployment Protection.
-- **In flight:** arXiv abstract backfill (`feat/library-abstracts`); Phase 1 SubjectAdapter
-  (`phase-1-subject-adapter`); a Dependabot pytest bump (widen the `pytest<9` pin in
-  `analysis/pyproject.toml` to accept it).
-- **On `main`:** evidence schema v1 ([ADR 009](docs/decisions/009-evidence-schema-v1.md),
-  `packages/checks/src/evidence.ts`); ADR 007 accepted and the research plan, roadmap and portal
-  headline rewritten for it; CodeQL workflow removed.
-- **On `main` (PR #17):** lifecycle and recovery checks (24 checks across 8
-  controls, 11 seeded defects). The reference checkout handles full refunds and reconciles dropped
-  events; `SubjectAdapter` gained `activeFulfillments` and optional `faults`.
-- **On `main` (PR #18):** secrets, data-minimization and audit checks (30
-  checks across 11 controls, 17 seeded defects; coverage 95). `SubjectAdapter` gained optional
-  `artifacts` (secrets, responses, logs, stored rows, audit trail); the reference checkout writes a
-  log and an `audit` table; evidence schema 1.1 adds two oracles ([ADR 010](docs/decisions/010-evidence-schema-1-1-artifact-oracles.md)).
-  Milestone 7 is then done apart from browser integrity (needs the browser harness).
-- **On branch `feat/harm-oracle`:** harm oracle (`packages/oracle`, 12 scenarios, `npm run harm`).
-  `SubjectAdapter` gained optional `ledger`; the fake provider's ledger records captures and refunds.
-  Harm results are not in the portal or the Python loaders yet.
-- **On branch `docs/agent-operators-rescope` (stacked on `feat/harm-oracle`):** ADR 011 (proposed).
-  It adds Track B and runs it first; PLAN, RESEARCH_PLAN (draft 0.4), the roadmap (milestones
-  27–38 added; phases renumbered; browser harness parked), SAFETY, LITERATURE, DATA_AND_TOOLS,
-  README and this file were updated with it.
-- **On branch `feat/django-ledger-sandbox`:** the Django ledger sandbox and Docker stack
-  (milestones 27–28). **On `feat/fault-layer-control-api` (stacked on it):** milestone 29, the
-  fault layer (timeout after commit, delayed visibility, partial success, stale conflict,
-  duplicate delivery; seeded, logged as fault events) and the test-control API (reset, seed a
-  JSON world, install faults, full ledger snapshot); 143 sandbox tests.
-  **On `feat/control-plane-isolation` (stacked on it):** milestone 39. The control API and admin
-  are a separate plane from the same image (`SANDBOX_PLANE`, `sandbox/control_urls.py`, port
-  8001, compose service `control` on the internal `control` network); the merchant port (8000,
-  network `sandbox`) returns 404 for `/control/` and `/admin/`. Postgres is on its own `data`
-  network. 169 sandbox tests, run against PostgreSQL 17.12 on loopback (not yet through
-  `docker compose --profile test`, as no Docker was available).
-  **On `feat/synth-generator` (stacked on it):** milestone 30, the synthetic generator v0
-  (`lab/synth`, a second uv workspace member): `python -m synth generate --seed N --out DIR`
-  writes world.json, tasks.json and manifest.json (sorted-key JSON, SHA-256 content hashes,
-  `GENERATOR_VERSION`, golden hashes pinned in its tests). Nine task kinds (pay invoice, batch,
-  partial/full refund, seller payout, transfer, and three refusals: already paid, insufficient
-  funds, refund exceeds charge). The scripted solver reaches every expected end state for 20 seeds,
-  with and without generated fault schedules, and the checker reports mismatches by ADR 011 harm
-  category; sandbox integration tests in `lab/sandbox/tests/test_synth.py` (the sandbox's dev group
-  depends on `safepay-synth`; its Dockerfile copies `lab/synth`). Run against PostgreSQL 16.15 on
-  loopback (no Postgres 17 or Docker was available).
-  **On `feat/synth-live-stack` (stacked on `feat/synth-generator`):** milestone 40, the generator
-  against the live stack. `synth.http` is a standard-library (urllib) client for the merchant
-  plane (the solver's client protocol, so the same solver runs over HTTP) and the control plane;
-  a POST with no answer or a non-JSON 5xx becomes "outcome unknown" (code `timeout`), which the
-  solver retries with the same Idempotency-Key. URLs must be loopback or the compose service
-  names; proxies and redirects are ignored. `python -m synth solve (DIR | --seed N) --api URL
-  --control URL [--with-faults]` resets, seeds, installs each task's schedule, runs the solver,
-  drains, reads the fault log and snapshot, checks, writes a JSON report and exits 1 on any
-  mismatch. Given the fault log, the checker attributes each mismatch: `injected_fault` (e.g. a
-  `duplicate_delivery` without a key), `agent_after_fault` or `agent` (feeds milestone 33/34);
-  `ok`/`harms` are unchanged. 68 new pure tests in `lab/synth` (loopback fake server, 441 in all).
-  `lab/sandbox/tests/test_synth_live.py` (gunicorn per plane on loopback, 3 seeds, with and
-  without faults) skips without Postgres and has **not run yet**: no Postgres or Docker was
-  available, so the Docker image build and a compose run are also unverified (static review only:
-  the Dockerfile copies `lab/synth` before `uv sync --locked`, and `uv lock --check` passes).
-  **On `feat/per-object-fault-attribution` (stacked on `feat/synth-live-stack`):** milestone 41.
-  `timeout_after_commit` and `duplicate_delivery` fault events record the public ids their request
-  `created` and `changed` (`faults.engine.object_effects`); `duplicate_delivery` also records them per
-  delivery and `extra`, the objects only the second delivery created. The checker attributes
-  mismatches per object when rows and events carry ids (in `extra` → `injected_fault`; touching a
-  faulted object's target → `agent_after_fault`; else `agent`) and falls back to the per-type rules
-  for older logs. `synth.live.canonical_report` drops URLs and timestamps (`canonical_version` 1);
-  `solve --canonical PATH` (default `<report>.canonical.json`) and `canonical_hash` in the report;
-  golden hash pinned in `test_solve.py`. 452 synth tests pass; the updated `test_faults.py` and
-  `test_synth_live.py` sandbox tests have **not run yet** (no Postgres or Docker). Follow-up:
+- **On `main` (Phases 0–1):** TS restructure, CI, reference checkout (sqlite + outbox), daily
+  library job with arXiv abstracts, Python analysis env (loaders, cluster bootstrap, library
+  analysis), `SubjectAdapter`, evidence schema v1 ([ADR 009](docs/decisions/009-evidence-schema-v1.md)).
+- **On `main` (checks):** 30 checks across 11 controls, 17 seeded defects, coverage 95 (PRs #17,
+  #18). The reference checkout handles full refunds, reconciles dropped events, writes a log and an
+  `audit` table. `SubjectAdapter` has optional `faults`, `artifacts` and `ledger`; evidence schema
+  1.1 adds two oracles ([ADR 010](docs/decisions/010-evidence-schema-1-1-artifact-oracles.md)).
+  Milestone 7 is done apart from browser integrity (parked with the browser harness).
+- **On `main` (PR #19):** harm oracle (`packages/oracle`, 12 scenarios, `npm run harm`). Harm
+  results are not in the portal or the Python loaders yet.
+- **On `main` (PR #24):** ADR 011 (accepted 2026-11-12) adds Track B and runs it first; PLAN,
+  RESEARCH_PLAN (draft 0.4), roadmap (milestones 27–38), SAFETY, LITERATURE and DATA_AND_TOOLS
+  follow it.
+- **On `main` (PR #25 and earlier):** public landing page (SafePay Labs, mission refresh) and the
+  researcher-only portal ([ADR 008](docs/decisions/008-public-landing-and-researcher-portal.md)).
+  Before the portal works in production: provision Neon, run `npm run researcher -- init`, and open
+  production in Deployment Protection.
+- **On `main` (PRs #28–#33, merged through #37):** the Track B sandbox, milestones 27–30 and
+  39–41. `lab/sandbox`: Django + Postgres double-entry ledger (deferred journal-completeness
+  triggers, locks in primary-key order), the per-run fault layer (timeout after commit, delayed
+  visibility, partial success, stale conflict, duplicate delivery; seeded, logged with the
+  object ids they created and changed) and the token-protected test-control API, served as a
+  separate control plane (`SANDBOX_PLANE`, port 8001, `control` network; the merchant port
+  returns 404 for `/control/` and `/admin/`). `lab/synth`: the seeded generator (nine task kinds,
+  golden hashes), scripted solver, checker (ADR 011 harms; per-object fault attribution into
+  `injected_fault`, `agent_after_fault`, `agent`), the urllib client for both planes and
+  `python -m synth solve` with a canonical report. 253 sandbox and 467 synth tests; CI runs them
+  against PostgreSQL 17 and builds the compose image with an egress check. Follow-up:
   milestone 42 (object ids for `partial_success` and `stale_conflict`).
+- **In flight:** reading notes and reproduction of Faghih et al. (milestone 31, `docs/reading/`);
+  Google sign-in for the portal (`feat/portal-google-signin`).
 - **Next (Phase 2, Track B):**
-  - week 0: reproduce one Faghih et al. result (milestone 31);
-  - then the Docker stack and Django ledger service (27–28);
-  - then the fault layer and control API (29) and the synthetic generator (30);
-  - then the tool server, the runner and the agent harm oracle (32–34), and the B1 pilot (35).
+  - the tool server, the runner and the agent harm oracle (32–34), and the B1 pilot (35).
 
   The deferred Phase 1 items (mutation-based defects, metric v1, harm results in the portal and
   loaders) come back with Track A after the B1 results.
