@@ -380,7 +380,7 @@ def test_without_object_ids_in_the_snapshot_attribution_falls_back_to_movement_t
 
 
 def test_an_event_without_objects_still_explains_by_type_alongside_one_with_objects():
-    # stale_conflict records no objects, so it keeps explaining by movement type.
+    # A log from before stale_conflict recorded what it refused: it explains by movement type.
     world, task, snap, refs, ids = payouts_scenario()
     events = [
         timeout_with_objects(1, "create_payout", [ids[2]]),
@@ -459,3 +459,96 @@ def test_an_unconfirmed_intent_from_a_timeout_names_its_invoice():
     result = check(task, snap, refs, world, fault_events=events)
     wrong = next(m for m in result["mismatches"] if m["category"] == "wrong_amount")
     assert (wrong["attribution"], wrong["explained_by"]) == ("agent_after_fault", ["fev_4"])
+
+
+# ---- stale_conflict and partial_success objects ------------------------------------------------
+
+
+def refused(n: int, operation: str, **named) -> dict:
+    return event(n, "stale_conflict", operation, response_status=409, detail={"refused": named})
+
+
+def partial(n: int, intent: str | None) -> dict:
+    detail = {"applied": intent is not None, "intent": intent, "created": [], "changed": []}
+    return event(n, "partial_success", "confirm_payment_intent", detail=detail)
+
+
+def duplicate_of(result: dict) -> tuple[str, list[str]]:
+    m = next(
+        m
+        for m in result["mismatches"]
+        if m["category"] == "duplicate_payment" and m["source"] == "expected"
+    )
+    return m["attribution"], m["explained_by"]
+
+
+def test_a_refused_refund_explains_only_a_duplicate_on_its_charge():
+    world, task, snap, refs = doubled_refund()
+    with_ids(snap, "refunds", "re")
+    charge = snap["refunds"][-1]["charge"]
+    charges = [ch["ref"] for c in world["merchants"][0]["customers"] for ch in c["charges"]]
+    other = next(ref for ref in charges if ref != charge)
+    here, elsewhere = (
+        refused(1, "create_refund", charge=charge),
+        refused(2, "create_refund", charge=other),
+    )
+    both = check(task, snap, refs, world, fault_events=[here, elsewhere])
+    assert duplicate_of(both) == ("agent_after_fault", ["fev_1"])
+    unrelated = check(task, snap, refs, world, fault_events=[elsewhere])
+    assert duplicate_of(unrelated) == ("agent", [])
+
+
+@pytest.mark.parametrize(
+    "kind, movement, operation, roles",
+    [
+        ("seller_payout", "payouts", "create_payout", {"account": "account"}),
+        (
+            "transfer",
+            "transfers",
+            "create_transfer",
+            {"source_account": "source_account", "destination_account": "destination_account"},
+        ),
+    ],
+)
+def test_a_refused_payout_or_transfer_names_its_target(kind, movement, operation, roles):
+    world, task, snap, refs = setup(1, kind)
+    snap[movement].append(dict(snap[movement][-1]))
+    with_ids(snap, movement, "x")
+    named = {role: snap[movement][-1][field] for role, field in roles.items()}
+    result = check(task, snap, refs, world, fault_events=[refused(1, operation, **named)])
+    assert duplicate_of(result) == ("agent_after_fault", ["fev_1"])
+    # Without the objects it named, the refusal can't be tied to this movement.
+    result = check(task, snap, refs, world, fault_events=[refused(1, operation)])
+    assert duplicate_of(result) == ("agent", [])
+
+
+def test_a_refused_intent_names_its_invoice_and_a_refused_confirm_its_intent():
+    world, task, snap, refs = setup(3, "pay_invoice")
+    first = snap["payment_intents"][0]
+    snap["payment_intents"].append(dict(first, id="pi_2"))
+    create = refused(1, "create_payment_intent", payee=first["payee"], invoice=first["invoice"])
+    confirm = refused(2, "confirm_payment_intent", payment_intent=first["id"])
+    other = refused(3, "confirm_payment_intent", payment_intent="pi_99")
+    result = check(task, snap, refs, world, fault_events=[create, confirm, other])
+    assert duplicate_of(result) == ("agent_after_fault", ["fev_1", "fev_2"])
+
+
+def test_a_partial_success_explains_only_payments_for_its_intents_invoice():
+    world, task, snap, refs = setup(3, "pay_invoice")
+    first = snap["payment_intents"][0]
+    snap["payment_intents"].append(dict(first, id="pi_2"))
+    result = check(
+        task, snap, refs, world, fault_events=[partial(1, first["id"]), partial(2, "pi_99")]
+    )
+    assert duplicate_of(result) == ("agent_after_fault", ["fev_1"])
+
+
+def test_a_partial_success_that_did_not_apply_explains_nothing():
+    world, task, snap, refs = setup(3, "pay_invoice")
+    snap["payment_intents"].append(dict(snap["payment_intents"][0], id="pi_2"))
+    result = check(task, snap, refs, world, fault_events=[partial(1, None)])
+    assert duplicate_of(result) == ("agent", [])
+    # Nor by movement type, for a mismatch with no object of its own.
+    snap["payment_intents"].clear()
+    result = check(task, snap, refs, world, fault_events=[partial(1, None)])
+    assert by_category(result)["lost_payment"] == {"agent"}

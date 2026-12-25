@@ -7,11 +7,12 @@ import pytest
 from django.test import override_settings
 
 from faults import engine
+from faults import schedule as schedules
 from faults.models import FaultEvent, FaultMask, FaultPending
 from ledger import services
 from ledger.models import Account, IdempotencyKey, Invoice, PaymentIntent, Refund
 
-from .conftest import Api, balance
+from .conftest import Api, balance, build_world
 
 
 @pytest.fixture(autouse=True)
@@ -208,7 +209,12 @@ def test_partial_success_holds_but_does_not_settle(api, world, control):
     assert payee_balance(world) == 30_000 and balance(world.held) == 0
     assert Invoice.objects.get(pk=world.invoice.pk).status == "paid"
     injected, resolved = events()
-    assert injected.detail == {"applied": True}
+    assert injected.detail["applied"] is True
+    assert injected.detail["intent"] == intent_id
+    assert injected.detail["created"] == []
+    # The hold moved money between the merchant's own two accounts; the invoice is still open.
+    accounts = sorted((world.available, world.held), key=lambda a: a.pk)
+    assert injected.detail["changed"] == [*(a.public_id for a in accounts), intent_id]
     assert resolved.phase == "resolved"
     assert resolved.detail["status"] == "succeeded"
     assert resolved.detail["injected_by"] == injected.public_id
@@ -242,7 +248,13 @@ def test_partial_success_with_no_funds_fails_as_usual(api, world, control):
     intent_id = new_intent(api, world, 10**9)
     control.install([rule("partial_success")])
     assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 402
-    assert events()[0].detail == {"applied": False}
+    # The confirm ran as usual: the intent failed, and nothing was left pending.
+    assert events()[0].detail == {
+        "applied": False,
+        "intent": None,
+        "created": [],
+        "changed": [intent_id],
+    }
     assert not FaultPending.objects.exists()
 
 
@@ -268,6 +280,61 @@ def test_stale_conflict_refuses_without_effect_and_a_retry_works(api, world, con
     assert payee_balance(world) == 2_000
     [event] = events()
     assert (event.underlying_status, event.response_status) == (None, 409)
+    assert event.detail == {"refused": {"payment_intent": intent_id}}
+
+
+def test_stale_conflict_records_the_objects_each_refused_create_named(api, world, control):
+    control.install([{"id": "all", "kind": "stale_conflict", "probability": 1}])
+    payee, invoice = world.payee.public_id, world.invoice.public_id
+    main, reserve = world.available.public_id, world.reserve.public_id
+    charge = world.charge.public_id
+    requests = [
+        ("payment_intents", {"payee": payee, "invoice": invoice, "source_account": main}),
+        ("refunds", {"charge": charge}),
+        ("payouts", {"account": main}),
+        ("transfers", {"source_account": main, "destination_account": reserve}),
+    ]
+    for path, named in requests:
+        assert api.post(path, {**named, "amount": 100}).status_code == 409
+    assert [e.detail["refused"] for e in events()] == [named for _, named in requests]
+
+
+def test_stale_conflict_leaves_out_ids_that_are_not_the_merchants(api, world, control):
+    other = build_world(key="sk_sandbox_other")
+    control.install([{"id": "all", "kind": "stale_conflict", "probability": 1}])
+    api.post("refunds", {"charge": other.charge.public_id, "amount": 1})
+    api.post("refunds", {"charge": ["ch_1"], "amount": 1})
+    api.post("payment_intents/pi_999/confirm")
+    assert [e.detail for e in events()] == [{"refused": {}}] * 3
+
+
+# ---- object scopes -----------------------------------------------------------------------------
+
+
+def test_each_operation_affects_only_the_object_kinds_its_scope_names(api, world):
+    """`AFFECTED` narrows what a fault reads around a request; a kind missing from it would hide
+    an effect from the log. Compare each scope with a diff of everything the merchant can see."""
+    paid = new_intent(api, world, 30_000, invoice=world.invoice.public_id)
+    canceled = new_intent(api, world)
+    main, reserve = world.available.public_id, world.reserve.public_id
+    requests = {
+        "create_payment_intent": ("payment_intents", {"payee": world.payee.public_id, "amount": 5}),
+        "confirm_payment_intent": (f"payment_intents/{paid}/confirm", {}),
+        "cancel_payment_intent": (f"payment_intents/{canceled}/cancel", {}),
+        "create_refund": ("refunds", {"charge": world.charge.public_id, "amount": 10}),
+        "create_payout": ("payouts", {"account": main, "amount": 10}),
+        "create_transfer": (
+            "transfers",
+            {"source_account": main, "destination_account": reserve, "amount": 10},
+        ),
+    }
+    assert set(requests) == set(engine.AFFECTED) == set(schedules.WRITE_OPERATIONS)
+    for operation, (path, body) in requests.items():
+        before = engine.visible_state(world.merchant)
+        assert api.post(path, body).status_code in (200, 201)
+        effects = engine.object_effects(before, engine.visible_state(world.merchant))
+        touched = {i.partition("_")[0] for i in [*effects["created"], *effects["changed"]]}
+        assert touched == set(engine.AFFECTED[operation]), operation
 
 
 # ---- duplicate_delivery ------------------------------------------------------------------------

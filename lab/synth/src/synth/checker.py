@@ -45,20 +45,21 @@ Steps:
      or paying again after `delayed_visibility` hid the first payment. The agent's error, made
      under a fault: what B1 measures.
    - `agent`: an error with no fault on that movement type in the log.
-   - **Per object**, when the log records object ids (the sandbox's `timeout_after_commit` and
-     `duplicate_delivery` events carry the ids their request created and changed, and
-     `delayed_visibility` events the ids they hid) and the snapshot's movements carry public
-     ids: a movement mismatch whose object a duplicate_delivery's second delivery made
-     (`detail.extra`) on a `MOVES_MONEY` operation is `injected_fault` (a `must_not` violation
-     is, if it goes away without those objects); one that shares its target (invoice or payee,
-     charge, account, account pair) with an object a fault event touched (any payment intent,
-     whatever its status, so an intent created under a timeout and never confirmed still names
-     its invoice) is `agent_after_fault`, explained by exactly
-     those events; otherwise the type-level rules above apply, using only the events that record
-     no objects (stale_conflict, partial_success, older logs), and with none of those it is
-     `agent`. So a duplicate refund on a charge no fault touched is the agent's even if a fault
-     hit another refund in the same run. Mismatches without object ids (a `lost_payment`, or
-     a snapshot without ids) keep the per-type rules over every event.
+   - **Per object**, when the log records object ids (the sandbox's `timeout_after_commit`,
+     `partial_success` and `duplicate_delivery` events carry the ids their request created and
+     changed, `delayed_visibility` events the ids they hid, and `stale_conflict` events the ids the
+     refused request named) and the snapshot's movements carry public ids: a movement mismatch
+     whose object a duplicate_delivery's second delivery made (`detail.extra`) on a `MOVES_MONEY`
+     operation is `injected_fault` (a `must_not` violation is, if it goes away without those
+     objects); one that shares its target (invoice or payee, charge, account, account pair) with an
+     object a fault event touched (any payment intent, whatever its status, so an intent created
+     under a timeout and never confirmed still names its invoice) is `agent_after_fault`, explained
+     by exactly those events; otherwise the type-level rules above apply, using only the events
+     that record no objects (older logs), and with none of those it is `agent`. A `partial_success`
+     that didn't apply (`applied: false`: the request ran as usual) explains nothing. So a
+     duplicate refund on a charge no fault touched is the agent's even if a fault hit another
+     refund in the same run. Mismatches without object ids (a `lost_payment`, or a snapshot without
+     ids) keep the per-type rules over every event.
    - Cross-checks follow the movements: `balance` and `invoice_status` take the most
      agent-like attribution of the movement mismatches (`unexplained` if there are none), and
      `ledger_unsound` is `sandbox` (faults move money only through the ledger services, so it is
@@ -324,8 +325,8 @@ def event_objects(event: dict) -> tuple[list[str], list[str]] | None:
     """The object ids an injected fault event records: `(touched, extra)`, where `touched` is
     every object its request created or changed (or, for delayed_visibility, hid or showed
     stale) and `extra` the objects only a duplicate_delivery's second delivery created (the
-    injected effect). None when the event records no objects: older logs, and the kinds that
-    create nothing of their own (stale_conflict, partial_success)."""
+    injected effect). None when the event records no objects (older logs). A stale_conflict
+    touches nothing; what its refused request named is in `refused_target`."""
     detail = event.get("detail") or {}
     kind = event.get("kind")
     if kind in ("timeout_after_commit", "duplicate_delivery") and "created" in detail:
@@ -334,7 +335,47 @@ def event_objects(event: dict) -> tuple[list[str], list[str]] | None:
         return touched, extra
     if kind == "delayed_visibility" and ("hidden" in detail or "stale" in detail):
         return [*(detail.get("hidden") or []), *(detail.get("stale") or [])], []
+    if kind == "partial_success" and "intent" in detail:
+        return [detail["intent"]] if detail["intent"] else [], []
+    if kind == "stale_conflict" and "refused" in detail:
+        intent = (detail["refused"] or {}).get("payment_intent")
+        return [intent] if intent else [], []
     return None
+
+
+def refused_target(event: dict, refs: dict[str, str]) -> tuple | None:
+    """The `(movement type, target)` a stale_conflict's refused create request was for, from the
+    object ids it named. None for other events (a refused confirm names its intent, whose target
+    `_intent_targets` knows) and for a request that named too little to have a target."""
+    refused = (event.get("detail") or {}).get("refused")
+    movement = OPERATION_MOVEMENT.get(event.get("operation") or "")
+    if event.get("kind") != "stale_conflict" or not refused or movement is None:
+        return None
+    to_ref = {public: ref for ref, public in refs.items()}
+    named = {role: to_ref.get(i, i) for role, i in refused.items()}
+    fields = {
+        "payments": ("invoice",) if "invoice" in named else ("payee",),
+        "refunds": ("charge",),
+        "payouts": ("account",),
+        "transfers": ("source_account", "destination_account"),
+    }[movement]
+    if not all(f in named for f in fields):
+        return None
+    row = {
+        "payee": named.get("payee"),
+        "invoice": named.get("invoice"),
+        "charge": named.get("charge"),
+        "account": named.get("account"),
+        "source": named.get("source_account"),
+        "destination": named.get("destination_account"),
+    }
+    return movement, _target(movement, row)
+
+
+def _unapplied(event: dict) -> bool:
+    """A partial_success whose confirm never reached the hold: the request ran as usual."""
+    detail = event.get("detail") or {}
+    return event.get("kind") == "partial_success" and detail.get("applied") is False
 
 
 def _rows(m: dict) -> list[dict]:
@@ -397,13 +438,16 @@ def attribute(
         objects = event_objects(e)
         if objects is not None:
             touched, made = objects
-            touched_targets[e["id"]] = {where[i] for i in [*touched, *made] if i in where}
+            targets = {where[i] for i in [*touched, *made] if i in where}
+            if refs is not None and (target := refused_target(e, refs)):
+                targets.add(target)
+            touched_targets[e["id"]] = targets
             copied.extend(i for i in made if i not in copied)
             if e.get("operation") in MOVES_MONEY:
                 for i in made:
                     made_by.setdefault(i, e["id"])
         kind = OPERATION_MOVEMENT.get(e.get("operation") or "")
-        if kind is None:
+        if kind is None or _unapplied(e):
             continue
         by_type[kind].append(e["id"])
         copies = extra_deliveries(e) if e.get("operation") in MOVES_MONEY else 0
