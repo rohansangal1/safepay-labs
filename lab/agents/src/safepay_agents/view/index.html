@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafePay Labs: runs</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/view.css">
+<script src="/common.js" defer></script>
+<script src="/view.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>SafePay Labs</h1>
+  <a id="home" href="/" hidden>All sessions</a>
+  <p id="status" role="status">Connecting…</p>
+</header>
+<main>
+  <section id="map" aria-label="What is running">
+    <div class="node" data-node="agent"><b>Agent</b><span id="agent-name">waiting</span></div>
+    <i class="wire"></i>
+    <div class="node" data-node="tools"><b>Payment tools</b><span id="level-name">&nbsp;</span></div>
+    <i class="wire"></i>
+    <div class="node" data-node="bank"><b>Fake payment system</b><span id="fault-name">&nbsp;</span></div>
+    <i class="wire"></i>
+    <div class="node" data-node="ledger"><b>Ledger</b><span>the truth; the agent can’t see it</span></div>
+  </section>
+  <p id="walls"></p>
+
+  <section>
+    <h2>All runs</h2>
+    <div id="grid"></div>
+    <p class="key"><span class="chip ok">✓</span> right result <span class="chip bad">✕</span> money harm
+      <span class="chip meh">–</span> no harm, but not finished or left out <span class="chip now">…</span> running
+      <button id="follow" class="pill" type="button" hidden>Back to live</button></p>
+  </section>
+
+  <section id="run" hidden>
+    <div class="bar"><h2 id="run-title"></h2>
+      <span><button id="previous" class="pill" type="button">Previous</button>
+      <button id="next" class="pill" type="button">Next</button>
+      <button id="next-harm" class="pill" type="button">Next with harm</button></span></div>
+    <p id="run-about"></p>
+    <p id="task"></p>
+    <div id="accounts"></div>
+    <div class="cols"><h3>What the agent sees</h3><h3>What really happened</h3></div>
+    <ol id="steps"></ol>
+    <div id="verdict" hidden></div>
+  </section>
+</main>
+</body>
+</html>

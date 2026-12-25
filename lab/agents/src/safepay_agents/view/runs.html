@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafePay Labs: saved sessions</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/view.css">
+<script src="/common.js" defer></script>
+<script src="/runs.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>SafePay Labs</h1>
+  <p id="status" role="status">Loading…</p>
+</header>
+<main>
+  <p class="key">Each square is one run; click it to read it.
+    <span class="chip ok">✓</span> right result <span class="chip bad">✕</span> money harm
+    <span class="chip meh">–</span> no harm, but not finished right <span class="chip out">·</span> left out (provider error or limit)</p>
+  <div id="sessions"></div>
+</main>
+</body>
+</html>

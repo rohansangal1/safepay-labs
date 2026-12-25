@@ -15,3 +15,5 @@ Short records of decisions that shape the project. Add a new numbered file when 
 | [009](009-evidence-schema-v1.md) | Evidence schema v1 | Accepted |
 | [010](010-evidence-schema-1-1-artifact-oracles.md) | Evidence schema 1.1: oracles for retained artifacts and the audit trail | Accepted |
 | [011](011-agent-operators-django-sandbox-synthetic-data.md) | Second track: LLM agents operating payment tools, in a Django sandbox with synthetic data | Accepted |
+| [012](012-tool-server-design-levels.md) | What the four tool-server design levels change | Accepted |
+| [013](013-evidence-schema-1-2-agent-runs.md) | Evidence schema 1.2: agent runs | Accepted |
