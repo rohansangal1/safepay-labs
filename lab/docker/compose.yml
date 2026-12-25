@@ -3,14 +3,17 @@
 #
 #   docker compose -f lab/docker/compose.yml up --build -d           # sandbox, no ports, no egress
 #   docker compose -f lab/docker/compose.yml --profile test run --rm tests
+#   docker compose -f lab/docker/compose.yml --profile agent up --build -d   # + MCP tool server
 #   docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up --build -d
 #                                                 # + API at 127.0.0.1:8000, control/admin at :8001
 #
 # Two planes from one image, on separate internal networks (lab/sandbox/README.md):
-#   sandbox  merchant API (:8000) on `sandbox`. The milestone-32 tool server joins only this one.
+#   sandbox  merchant API (:8000) on `sandbox`.
 #   control  test-control API and admin (:8001) on `control`. Only the harness joins it.
 #   db       Postgres on `data`, which only the two planes and the tests join.
-# The milestone-32/33 tool server and agent runner join this file later.
+#   tools    the agents' MCP tool server (:8080, lab/agents) on `sandbox` and `tools`: it reaches
+#            the merchant API and nothing else.
+# compose.runner.yml adds the agent runner, with egress to the configured model API host only.
 name: safepay-sandbox
 
 x-db-url: &db-url postgres://sandbox:sandbox@db:5432/sandbox
@@ -73,6 +76,35 @@ services:
       retries: 30
     networks: [control, data]
 
+  # One merchant's payment tools at one design level, for agents on the `tools` network.
+  tools:
+    profiles: [agent]
+    build:
+      context: ..
+      dockerfile: agents/Dockerfile
+      target: tools
+    image: safepay-agents:dev
+    environment:
+      SAFEPAY_API: http://sandbox:8000
+      # A synthetic merchant's key (the demo world's by default), not a secret.
+      SAFEPAY_API_KEY: ${SAFEPAY_API_KEY:-sk_sandbox_demo}
+      SAFEPAY_LEVEL: ${SAFEPAY_LEVEL:-none}
+      SAFEPAY_RUN_ID: ${SAFEPAY_RUN_ID:-run}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      sandbox:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      start_period: 10s
+      start_interval: 250ms
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [sandbox, tools]
+
   tests:
     profiles: [test]
     image: safepay-sandbox:dev
@@ -95,4 +127,6 @@ networks:
   control:
     internal: true
   data:
+    internal: true
+  tools:
     internal: true

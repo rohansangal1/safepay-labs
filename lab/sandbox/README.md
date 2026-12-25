@@ -102,6 +102,7 @@ All amounts are integer US cents.
 | GET | `/v1/payment_intents[?invoice=&status=]`, `/v1/payment_intents/{id}` | status lookup |
 | POST | `/v1/payment_intents/{id}/confirm` | hold and settle; `402` with the intent if funds are short |
 | POST | `/v1/payment_intents/{id}/cancel` | |
+| GET | `/v1/requests?idempotency_key=` | what became of the request sent with that key: its stored response, or `404` if none was processed |
 | GET | `/v1/charges[?order_ref=]`, `/v1/charges/{id}` | |
 | GET, POST | `/v1/refunds` | `{charge, amount?}`; no amount refunds what's left |
 | GET, POST | `/v1/payouts` | `{account, amount?}`; no amount pays out the whole balance (if within the per-movement limit) |

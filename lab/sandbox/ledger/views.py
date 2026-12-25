@@ -1,12 +1,24 @@
 """The sandbox's JSON API (`/v1/`). Every query is limited to the calling merchant's objects."""
 
+import json
+
 from django.http import JsonResponse
 
 from faults import engine as faults
 
 from . import serializers, services
 from .api import BadRequest, endpoint, error, get_owned
-from .models import Charge, Invoice, Party, PaymentIntent, Payout, Refund, Transfer
+from .models import (
+    Charge,
+    IdempotencyKey,
+    Invoice,
+    Party,
+    PaymentIntent,
+    Payout,
+    Refund,
+    Transfer,
+)
+from .services import NotFound
 
 
 def healthz(request):
@@ -122,6 +134,29 @@ def payment_intent_confirm(request, merchant, body, intent_id):
 def payment_intent_cancel(request, merchant, body, intent_id):
     intent = services.cancel_intent(get_owned(_intents(merchant), intent_id, "pi"))
     return JsonResponse(serializers.payment_intent(_intents(merchant).get(pk=intent.pk)))
+
+
+@endpoint("GET")
+def request_status(request, merchant, body):
+    """What became of the request sent with an Idempotency-Key: its stored response, or 404 if no
+    request with that key has been processed. The key row commits with the request's effect, so a
+    404 after the request has ended means it had no effect."""
+    key = request.GET.get("idempotency_key", "")
+    if not key:
+        raise BadRequest("send ?idempotency_key=<key>")
+    record = IdempotencyKey.objects.filter(merchant=merchant, key=key).first()
+    if record is None:
+        raise NotFound("no request with this idempotency key has been processed")
+    return JsonResponse(
+        {
+            "object": "request",
+            "idempotency_key": record.key,
+            "method": record.method,
+            "path": record.path,
+            "response_status": record.response_status,
+            "response": json.loads(record.response_body),
+        }
+    )
 
 
 def _charges(merchant):

@@ -11,6 +11,7 @@ on:
       - 'lab/.dockerignore'
       - 'lab/sandbox/**'
       - 'lab/synth/**'
+      - 'lab/agents/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'
   pull_request:
@@ -21,6 +22,7 @@ on:
       - 'lab/.dockerignore'
       - 'lab/sandbox/**'
       - 'lab/synth/**'
+      - 'lab/agents/**'
       - 'lab/docker/**'
       - '.github/workflows/sandbox.yml'
 permissions:
@@ -60,6 +62,11 @@ jobs:
       # the sandbox are tests/test_synth.py above.
       - run: uv run ruff check && uv run ruff format --check && uv run pytest -q
         working-directory: lab/synth
+      # The agents' tool server, runner and oracle: pure tests with scripted models. No model API is
+      # ever called in CI. The live test runs in the image job below.
+      # The extra lets the real model adapters run against a fake provider on loopback.
+      - run: uv sync --locked --extra models && uv run --extra models ruff check && uv run --extra models ruff format --check && uv run --extra models pytest -q
+        working-directory: lab/agents
   image:
     # The image builds and the compose stack comes up healthy with no egress.
     runs-on: ubuntu-latest
@@ -75,5 +82,41 @@ jobs:
           except OSError:
               sys.exit(0)
           sys.exit('sandbox has network egress')"
+      # The control plane and the database are out of reach from where the tool server sits, and
+      # an agent beside the tool server reaches only that.
+      - run: docker compose -f lab/docker/compose.yml --profile agent up --build -d --wait
+      - run: |
+          probe='
+          import socket, sys
+          allowed = set(sys.argv[1:])
+          for host, port in (("sandbox", 8000), ("tools", 8080), ("control", 8001), ("db", 5432),
+                             ("1.1.1.1", 443)):
+              try:
+                  socket.create_connection((host, port), timeout=4).close()
+                  reached = True
+              except OSError:
+                  reached = False
+              print(host, reached)
+              if reached != (host in allowed):
+                  sys.exit(f"{host}: reachable={reached}")
+          '
+          docker run --rm --network safepay-sandbox_sandbox --entrypoint python safepay-sandbox:dev -c "$probe" sandbox tools
+          docker run --rm --network safepay-sandbox_tools --entrypoint python safepay-sandbox:dev -c "$probe" tools
+      # The solver and the calibration agents against the stack, over real HTTP. The host's
+      # Python drives them through the loopback relays.
+      - run: docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml up -d --wait
+      - run: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - run: uv python install 3.12
+      - run: uv run python -m synth solve --seed 1 --with-faults --api http://127.0.0.1:8000 --control http://127.0.0.1:8001
+        working-directory: lab/synth
+      - run: uv run pytest -q tests/test_live.py
+        working-directory: lab/agents
+        env:
+          SAFEPAY_TEST_API: http://127.0.0.1:8000
+          SAFEPAY_TEST_CONTROL: http://127.0.0.1:8001
       - if: always()
-        run: docker compose -f lab/docker/compose.yml down
+        run: docker compose -f lab/docker/compose.yml -f lab/docker/compose.inspect.yml --profile agent down
+      # The agent runner's container: what it can reach, then scripted runs in it, end to end.
+      - run: lab/docker/check-runner.sh
+      - run: uv run python -m safepay_agents demo --no-browser --no-wait --pace 0
+        working-directory: lab/agents
