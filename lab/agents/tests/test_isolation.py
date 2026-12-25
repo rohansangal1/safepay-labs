@@ -99,6 +99,7 @@ OPENAI = {
     "object": "chat.completion",
     "created": 0,
     "model": "example-model",
+    "system_fingerprint": None,  # OpenRouter's client insists on it
     "choices": [
         {
             "index": 0,
@@ -179,12 +180,17 @@ def provider(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("name", "path"), [("anthropic", "/v1/messages"), ("openai", "/v1/chat/completions")]
+    ("name", "path"),
+    [
+        ("anthropic", "/v1/messages"),
+        ("openai", "/v1/chat/completions"),
+        ("openrouter", "/v1/chat/completions"),
+    ],
 )
 def test_the_model_adapters_work_through_the_proxy(provider, monkeypatch, name, path):
     pytest.importorskip(f"langchain_{name}", reason="needs `uv sync --extra models`")
     monkeypatch.setenv(f"{name.upper()}_API_KEY", "example")
-    base = provider["url"] + ("/v1" if name == "openai" else "")
+    base = provider["url"] + ("" if name == "anthropic" else "/v1")
     config = ModelConfig(name, "example-model", 1000, 1.0, 5.0, max_retries=0, base_url=base)
     job = {
         "instruction": "Pay invoice 1.",
@@ -200,11 +206,18 @@ def test_the_model_adapters_work_through_the_proxy(provider, monkeypatch, name, 
     assert result["run"]["error"] is None
     assert result["run"]["stop_reason"] == "reported"
     assert result["run"]["report"] == REPORT
-    assert result["usage"] == {"input_tokens": 100, "output_tokens": 20}
+    assert result["usage"] == {"input_tokens": 100, "output_tokens": 20, "calls": 1}
     [(seen_path, body)] = provider["requests"]
     assert seen_path == path
     assert provider["tunnels"] == 1  # it did not go around the proxy
     assert len(body["tools"]) == len(result["run"]["tools"])
+    if name == "openrouter":
+        assert body["max_tokens"] == 1000 and "max_completion_tokens" not in body
+        assert body["provider"] == {
+            "require_parameters": True,
+            "allow_fallbacks": False,
+            "max_price": {"prompt": "1.0", "completion": "5.0"},
+        }
 
 
 # ---- compose calls -----------------------------------------------------------------------------
@@ -219,7 +232,7 @@ RESULT = {
         "model_calls": 1,
         "error": None,
     },
-    "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
+    "usage": {"input_tokens": 1_000_000, "output_tokens": 0, "calls": 7},
 }
 
 
@@ -274,6 +287,16 @@ def test_a_run_gets_what_is_left_of_the_grid_and_is_charged_to_both():
     Containers(Path("/lab/docker"), execute=docker)(job(budget))
     assert json.loads(docker.calls[-1][3]["input"])["budget"]["cap"] == 0.5
     assert budget.spent == pytest.approx(0.2) and total.spent == pytest.approx(2.7)
+
+
+def test_a_run_gets_the_calls_that_are_left_and_uses_them_up():
+    total = Budget(max_calls=10, calls=1)
+    docker = Docker()
+    Containers(Path("/lab/docker"), execute=docker)(job(Budget(parent=total)))
+    assert json.loads(docker.calls[-1][3]["input"])["budget"]["max_calls"] == 9
+    assert total.calls == 8 and total.remaining_calls() == 2
+    total.charge({"calls": 2})
+    assert not Budget(parent=total).allows([], [])
 
 
 def failed(command, on_line):

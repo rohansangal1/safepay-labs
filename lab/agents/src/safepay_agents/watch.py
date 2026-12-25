@@ -19,11 +19,8 @@ from pathlib import Path
 from .evidence import redact
 
 PAGE = Path(__file__).with_name("view")
-FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/view.js": ("view.js", "text/javascript; charset=utf-8"),
-    "/view.css": ("view.css", "text/css; charset=utf-8"),
-}
+KINDS = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
+FILES = ("common.js", "view.js", "runs.js", "view.css")
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
     "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -60,6 +57,36 @@ def moves(before: dict, after: dict) -> list[dict]:
     return out
 
 
+def grid_event(cells: list[dict], agent: str, isolation: str) -> dict:
+    return {"type": "grid", "agent": agent, "isolation": isolation, "runs": cells}
+
+
+def end_event(run: int, record: dict) -> dict:
+    """How a run ended, from its evidence record."""
+    verdict, outcome, usage = record["verdict"], record["outcome"], record["usage"]
+    why = []
+    for m in verdict["mismatches"]:
+        if m["category"] in verdict["harms"] and m.get("detail"):
+            reason = {"harm": m["category"], "detail": m["detail"], "cause": m["attribution"]}
+            if reason not in why:
+                why.append(reason)
+    return {
+        "type": "end",
+        "run": run,
+        "stop_reason": outcome["stop_reason"],
+        "excluded": outcome["excluded"],
+        "error": outcome["error"],
+        "report": outcome["report"],
+        "success": verdict["success"],
+        "harms": verdict["harms"],
+        "agent_harms": verdict["agent_harms"],
+        "why": why,
+        "cost_usd": usage["cost_usd"],
+        "model_calls": usage["model_calls"],
+        "tokens": usage["input_tokens"] + usage["output_tokens"],
+    }
+
+
 class Watch:
     def __init__(self, publish: Callable[[dict], None], pace: float = 0.0) -> None:
         self._publish, self.pace = publish, pace
@@ -75,11 +102,8 @@ class Watch:
 
     def grid(self, cells: list, agent: str, isolation: str) -> None:
         self.publish(
-            {
-                "type": "grid",
-                "agent": agent,
-                "isolation": isolation,
-                "runs": [
+            grid_event(
+                [
                     {
                         "task": c.task["id"],
                         "kind": c.task["kind"],
@@ -90,7 +114,9 @@ class Watch:
                     }
                     for c in cells
                 ],
-            }
+                agent,
+                isolation,
+            )
         )
 
     def phase(self, text: str) -> None:
@@ -152,39 +178,43 @@ class Watch:
 
     def run_ended(self, record: dict) -> None:
         self._look()  # effects that settled after the agent's last call
-        verdict, outcome = record["verdict"], record["outcome"]
-        self.publish(
-            {
-                "type": "end",
-                "run": self._run,
-                "stop_reason": outcome["stop_reason"],
-                "excluded": outcome["excluded"],
-                "report": outcome["report"],
-                "success": verdict["success"],
-                "harms": verdict["harms"],
-                "agent_harms": verdict["agent_harms"],
-                "cost_usd": record["usage"]["cost_usd"],
-            }
-        )
+        self.publish(end_event(self._run, record))
 
     def done(self, note: str = "") -> None:
         self.publish({"type": "done", "note": note})
 
 
-class Viewer:
-    """Loopback web server for one stream of events. `log` also gets each event, as a JSON line."""
+class Log:
+    """Writes events to a new file, one JSON line each."""
 
-    def __init__(self, port: int = 0, log: Path | None = None) -> None:
-        self._events: list[str] = []
-        self._more = threading.Condition()
-        self._log = log
-        viewer = self
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.open("x").close()
+
+    def publish(self, event: dict) -> None:
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+class Local:
+    """A web server on loopback that serves the page's files and, in subclasses, what they show."""
+
+    def __init__(self, port: int = 0) -> None:
+        local = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def do_GET(self) -> None:
-                viewer._answer(self)
+                # Another site's page can point its own name at 127.0.0.1; it can't fake this.
+                if self.headers.get("Host") not in local.names:
+                    return local.send(self, 403, "text/plain", b"forbidden")
+                try:
+                    local.answer(self)
+                except (OSError, ValueError, KeyError) as exc:  # an unreadable evidence file
+                    reason = f"{type(exc).__name__}: {exc}"
+                    local.send(self, 500, "text/plain; charset=utf-8", reason.encode())
 
             def log_message(self, *args) -> None:
                 pass
@@ -192,12 +222,10 @@ class Viewer:
         self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
+        self.names = (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
         self.url = f"http://127.0.0.1:{self.port}/"
-        if log is not None:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            log.write_text("", encoding="utf-8")
 
-    def __enter__(self) -> "Viewer":
+    def __enter__(self):
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         return self
 
@@ -205,28 +233,18 @@ class Viewer:
         self._server.shutdown()
         self._server.server_close()
 
-    def publish(self, event: dict) -> None:
-        line = json.dumps(event, ensure_ascii=False)
-        with self._more:
-            self._events.append(line)
-            self._more.notify_all()
-        if self._log is not None:
-            with self._log.open("a", encoding="utf-8") as f:
-                f.write(line + "\n")
+    def answer(self, request: BaseHTTPRequestHandler) -> None:
+        name = request.path.removeprefix("/")
+        if name in FILES:
+            return self.page(request, name)
+        self.send(request, 404, "text/plain", b"not found")
 
-    def _answer(self, request: BaseHTTPRequestHandler) -> None:
-        # Another site's page can point its own name at 127.0.0.1; it can't fake this header.
-        if request.headers.get("Host") not in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
-            return self._send(request, 403, "text/plain", b"forbidden")
-        if request.path == "/events":
-            return self._stream(request)
-        if request.path not in FILES:
-            return self._send(request, 404, "text/plain", b"not found")
-        name, kind = FILES[request.path]
-        self._send(request, 200, kind, (PAGE / name).read_bytes())
+    def page(self, request: BaseHTTPRequestHandler, name: str) -> None:
+        kind = f"{KINDS[Path(name).suffix]}; charset=utf-8"
+        self.send(request, 200, kind, (PAGE / name).read_bytes())
 
     @staticmethod
-    def _send(request: BaseHTTPRequestHandler, status: int, kind: str, body: bytes) -> None:
+    def send(request: BaseHTTPRequestHandler, status: int, kind: str, body: bytes) -> None:
         request.send_response(status)
         request.send_header("Content-Type", kind)
         request.send_header("Content-Length", str(len(body)))
@@ -235,6 +253,30 @@ class Viewer:
         request.send_header("Cache-Control", "no-store")
         request.end_headers()
         request.wfile.write(body)
+
+
+class Viewer(Local):
+    """Serves one stream of events as it happens. `log`, a new file, also gets each event."""
+
+    def __init__(self, port: int = 0, log: Path | None = None) -> None:
+        self._events: list[str] = []
+        self._more = threading.Condition()
+        self._log = Log(log) if log is not None else None
+        super().__init__(port)
+
+    def publish(self, event: dict) -> None:
+        with self._more:
+            self._events.append(json.dumps(event, ensure_ascii=False))
+            self._more.notify_all()
+        if self._log is not None:
+            self._log.publish(event)
+
+    def answer(self, request: BaseHTTPRequestHandler) -> None:
+        if request.path == "/events":
+            return self._stream(request)
+        if request.path == "/":
+            return self.page(request, "index.html")
+        super().answer(request)
 
     def _stream(self, request: BaseHTTPRequestHandler) -> None:
         """Server-sent events. A browser that reconnects says where it was."""

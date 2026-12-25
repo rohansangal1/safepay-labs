@@ -30,10 +30,19 @@ thead th { font-size: 13px; color: var(--muted); }
 .chip { display: inline-grid; vertical-align: middle; place-items: center; width: 28px; height: 28px; margin-right: 4px; border-radius: 7px; border: 1.5px solid var(--border); background: var(--surface); color: var(--muted); font: 600 14px/1 var(--mono); padding: 0; }
 button.chip { cursor: pointer; } button.chip:disabled { cursor: default; opacity: .55; }
 .chip.ok { background: var(--good-bg); color: var(--good); } .chip.bad { background: var(--bad-bg); color: var(--bad); }
-.chip.meh { background: var(--warn-bg); color: var(--warn); } .chip.now { border-color: var(--accent); color: var(--accent); }
+.chip.out { opacity: .6; } .chip.meh { background: var(--warn-bg); color: var(--warn); } .chip.now { border-color: var(--accent); color: var(--accent); }
 button.chip.shown { outline: 2.5px solid var(--accent); outline-offset: 2px; }
 .key { font-size: 13px; color: var(--text-2); } .key .chip { width: 20px; height: 20px; font-size: 11px; margin: 0 2px 0 12px; } .key .chip:first-child { margin-left: 0; }
-#follow { margin-left: 16px; font: inherit; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--accent); cursor: pointer; }
+.pill { font: inherit; font-size: 13px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--accent); background: none; color: var(--accent); cursor: pointer; }
+.pill:disabled { opacity: .4; cursor: default; } #follow { margin-left: 16px; }
+a { color: var(--accent); } #home { margin-right: auto; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 24px; }
+#run-about { margin: 0 0 12px; color: var(--text-2); }
+.mono { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; } #verdict ul { margin: 4px 0 0; padding-left: 20px; color: var(--text); }
+.session { padding: 16px 20px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.session p { margin: 2px 0 10px; } .session h2 { margin: 0; } .session .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.session a.chip { text-decoration: none; margin: 0; } .session table { margin-bottom: 10px; } .session td, .session th { padding: 2px 24px 2px 0; }
+.quiet { color: var(--muted); font-size: 13px; } .harm { color: var(--bad); font-weight: 600; }
 #task { font-family: var(--serif); font-size: 21px; line-height: 1.35; margin: 0 0 16px; max-width: 46em; }
 #accounts { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
 .account { padding: 10px 14px; border-radius: 12px; border: 1.5px solid var(--border); background: var(--surface); min-width: 220px; }

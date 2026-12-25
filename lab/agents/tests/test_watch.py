@@ -91,8 +91,8 @@ def test_the_viewer_serves_the_page_and_every_event_so_far(tmp_path):
     with Viewer(log=log) as viewer:
         viewer.publish({"type": "phase", "text": "one"})
         viewer.publish({"type": "phase", "text": "two"})
-        for path in FILES:
-            with get(viewer.url.rstrip("/") + path) as answer:
+        for path in ("", *FILES):
+            with get(viewer.url + path) as answer:
                 assert (
                     answer.status == 200
                     and "script-src 'self'" in answer.headers["Content-Security-Policy"]
@@ -121,10 +121,11 @@ def test_a_saved_view_plays_back(tmp_path):
 
 
 def test_the_page_never_turns_text_into_html():
-    script = (PAGE / "view.js").read_text()
-    assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(", script)
-    html = (PAGE / "index.html").read_text()
-    assert "style=" not in html and not re.search(r"\son\w+=", html)  # the CSP would block them
+    unsafe = r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\("
+    for script in PAGE.glob("*.js"):
+        assert not re.search(unsafe, script.read_text())
+    for page in PAGE.glob("*.html"):  # the CSP would block these
+        assert not re.search(r"\sstyle=|\son\w+=", page.read_text())
 
 
 def test_the_page_names_every_fault_level_harm_and_task():
@@ -133,7 +134,7 @@ def test_the_page_names_every_fault_level_harm_and_task():
 
     from safepay_agents.levels import LEVELS
 
-    script = (PAGE / "view.js").read_text()
+    script = (PAGE / "common.js").read_text()
     for name in (*FAULT_KINDS, *KINDS, *LEVELS):
         assert re.search(rf"\b{name}: ", script), name
     assert watch.CSP.startswith("default-src 'none'")

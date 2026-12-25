@@ -17,6 +17,7 @@ dependencies = [
 models = [
     "langchain-anthropic>=1.9,<2",
     "langchain-openai>=1.8,<2",
+    "langchain-openrouter>=0.3.1,<0.4",
 ]
 
 [dependency-groups]

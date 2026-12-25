@@ -19,11 +19,23 @@ uv run python -m safepay_agents demo
 
 Needs Docker running. It starts the whole fake payment system in containers, opens a page in your browser and lets a scripted agent pay an invoice at each design level, first normally and then with the reply to each request lost once. Nothing real is involved and it costs nothing. The first start takes a few minutes, later ones under a minute. `--agent careful` shows an agent that gets it right; `--pace 2` slows it down.
 
+If it says `No module named safepay_agents`, the repo is in a folder iCloud syncs: iCloud marks `.venv` as hidden, and Python then skips the links to our packages. Keep the environment elsewhere: `export UV_PROJECT_ENVIRONMENT=~/.cache/safepay-lab-venv`.
+
 - **Top:** the parts that are running, lit up as they talk.
 - **All runs:** one square per run. Click one to see it; "Back to live" returns to the current one.
 - **The run:** each step the agent took and the answer it got on the left, the ledger's side of it on the right, and the verdict at the end.
 
 `run --watch` shows any grid the same way. Each view is saved next to its evidence file, and `python -m safepay_agents watch FILE.view.jsonl` plays it back without Docker. The page is served on loopback only. Watching reads the ledger after each step and slows the agent down by `--pace`; records say `watched: true`.
+
+## Look at saved runs
+
+```sh
+uv run python -m safepay_agents runs            # data/evidence, or name other folders
+```
+
+Opens a page with one card per saved session: the model, the date, the cost, how many runs ended in money harm at each design level, and a square per run. Click a square to read that run: the task, every step with its full request and answer under "Details", the money that moved, and what the ledger check found. "Next with harm" jumps between the bad ones. It needs no Docker and only reads.
+
+Sessions run without `--watch` by a scripted agent have no record of the money moved at each step, so that column is empty; the verdict is still there. Real models' steps are always saved.
 
 ## Design levels
 
@@ -74,10 +86,24 @@ They get the task's machine-readable parameters, so they say nothing about how w
 
 ```sh
 uv sync --locked --extra models
-uv run python -m safepay_agents run ... --model my-model.json --run-cap 0.50 --total-cap 20
+export OPENROUTER_API_KEY=...                       # in your own terminal; never in a file here
+uv run python -m safepay_agents models              # free models that can use tools; --paid for the rest
+uv run python -m safepay_agents run --watch --model openrouter:MODEL_ID --seed 1 \
+  --kinds pay_invoice --faults timeout_after_commit --rates none,first
 ```
 
-`src/safepay_agents/models.py` describes the config file: provider, model id, `max_tokens`, today's prices and any settings. The provider's API key comes from its usual environment variable and never goes in the file. The command prints the number of runs and the caps, and asks for the total cap to be typed back. It refuses in CI and without an interactive terminal, and has no flag to skip that. The spend cap is checked **before** each call, against the most that call could cost.
+**OpenRouter** needs no config file: the price and limits come from its public model list.
+
+- A `:free` model costs nothing but is rationed: 20 requests a minute and 1,000 a day (50 a day if the account never bought $10 of credits). The runner stays under the first, asks how many are left today, and stops at that number or at `--max-calls`. Expect roughly 8 requests a run; a retry after a busy signal isn't counted by the runner, but OpenRouter may count it.
+- A paid one also needs `--run-cap` and `--total-cap`, in dollars. Requests refuse any host dearer than the listed price.
+- A failing host is an error, never a silent switch to another. The host that answered isn't recorded; to fix it, use a config file with `"params": {"openrouter_provider": {"only": ["HOST"]}}`.
+- Free models come and go, and their prompts may be kept or trained on by the host. All data here is synthetic.
+
+**Anthropic, OpenAI or a compatible host** take a config file: `--model my-model.json --run-cap 0.50 --total-cap 20`.
+
+The grid stops early after three model errors in a row, or when a cap leaves no room for the rest.
+
+`src/safepay_agents/models.py` describes the config file: provider, model id, `max_tokens`, today's prices and any settings. The provider's API key comes from its usual environment variable and never goes in the file. The command prints the number of runs and the caps, and asks for the cap (or, for a free model, the number of requests) to be typed back. It refuses in CI and without an interactive terminal, and has no flag to skip that. The spend cap is checked **before** each call, against the most that call could cost.
 
 **No real model has been run yet.** The LangChain adapters have been tested only against a fake provider on loopback, through the egress proxy.
 
@@ -109,7 +135,7 @@ In compose the server sits on two internal networks: `sandbox`, where it reaches
 ## Tests
 
 ```sh
-uv sync --locked --extra models      # without it, the two adapter tests are skipped
+uv sync --locked --extra models      # without it, the adapter tests are skipped
 uv run ruff check && uv run ruff format --check && uv run pytest -q
 SAFEPAY_TEST_API=http://127.0.0.1:8000 SAFEPAY_TEST_CONTROL=http://127.0.0.1:8001 \
   uv run pytest -q tests/test_live.py      # against a running stack; wipes it

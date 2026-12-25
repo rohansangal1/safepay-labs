@@ -40,7 +40,11 @@ async def run_job(job: dict, server=SERVER, on_event: Callable[[dict], None] | N
         on_event,
         job.get("pace", 0.0),
     )
-    usage = {"input_tokens": budget.input_tokens, "output_tokens": budget.output_tokens}
+    usage = {
+        "input_tokens": budget.input_tokens,
+        "output_tokens": budget.output_tokens,
+        "calls": run.model_calls,
+    }
     return {"run": asdict(run), "usage": usage}
 
 

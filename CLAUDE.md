@@ -105,7 +105,8 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
   seed of the agent harm oracle) and an HTTP client and `synth solve` command for a running stack;
   see its README; `lab/agents` — MCP tool server at four design levels, LangGraph runner,
   one runner container per run behind an egress allowlist (`compose.runner.yml`), a live view
-  (`demo`, `run --watch`), scripted calibration agents, agent harm oracle (on top of `synth.checker`) and schema 1.2
+  (`demo`, `run --watch`), a browser for saved runs (`runs`), OpenRouter models by name
+  (`--model openrouter:<id>`, free ones included), scripted calibration agents, agent harm oracle (on top of `synth.checker`) and schema 1.2
   evidence records; see its README.
 - `scripts/` — `build-site.ts`, the daily library updater (`update-library.ts`, `library.ts`).
 - `analysis/` — Python (uv, 3.12): reads `data/runs/` and `data/library.json`; PIAS run loaders,
@@ -147,10 +148,12 @@ docker compose -f lab/docker/compose.yml --profile agent up --build -d --wait   
 docker compose -f lab/docker/compose.yml --profile test run --rm tests
 docker compose -f lab/docker/compose.yml down   # add -f lab/docker/compose.inspect.yml after an inspect run
 
-# Agents (uv; lab/agents/README.md). Scripted agents only: a person starts paid models.
+# Agents (uv; lab/agents/README.md). Scripted agents only: a person starts real models,
+# free ones included.
 lab/docker/check-runner.sh               # what the runner container can and can't reach
 cd lab/agents
 uv run python -m safepay_agents demo     # live view of scripted agents in containers
+uv run python -m safepay_agents runs     # browse saved runs and their outputs
 uv run ruff check && uv run ruff format --check && uv run pytest -q
 uv run python -m safepay_agents run --api http://127.0.0.1:8000 --control http://127.0.0.1:8001 \
   --agent scripted:naive --seed 1 --out ../../data/evidence/agents.jsonl   # wipes that sandbox
@@ -201,6 +204,9 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
     scripted agents have run; the first real-model run is a person's to start. It also finishes
     27: the runner's container, its egress allowlist and the live view.
   - `feat/agent-run-loaders` adds `piaslab.agent_runs` and `agent_report` (harm rates, pass^k).
+  - `feat/openrouter-and-run-browser` (stacked on `feat/agent-tool-server`) adds OpenRouter as a
+    provider (free models rationed by request count, paid ones by price) and the run browser. The
+    adapter has only met a fake provider: no real request has been made.
   - then the B1 pilot (35), started by a person.
 
   The deferred Phase 1 items (mutation-based defects, metric v1, harm results in the portal and

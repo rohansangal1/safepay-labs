@@ -103,6 +103,8 @@ def _cut_short(message: AIMessage) -> str | None:
         return "refusal"
     if reason in ("max_tokens", "length", "model_context_window_exceeded"):
         return "truncated"
+    if reason == "error":  # OpenRouter: the model's host failed partway
+        return "model_error"
     return None
 
 

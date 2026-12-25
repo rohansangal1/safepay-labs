@@ -186,6 +186,7 @@ class Containers:
                 "input_price": budget.input_price,
                 "output_price": budget.output_price,
                 "max_output_tokens": budget.max_output_tokens,
+                "max_calls": budget.remaining_calls(),
             },
         }
         # `-e NAME` without a value: compose reads it from its environment, so the key is never on

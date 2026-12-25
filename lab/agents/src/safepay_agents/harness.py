@@ -36,6 +36,7 @@ class Agent:
     spec: Callable[[dict, dict[str, str]], dict]
     record: dict
     budget: Callable[[], Budget] = Budget
+    total: Budget | None = None  # the whole grid's, if it has one
 
 
 @dataclass(frozen=True)
