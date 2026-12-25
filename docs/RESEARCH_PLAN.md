@@ -93,7 +93,7 @@ Agents reach it only through an MCP tool server (`lab/agents/`).
 
 A scripted, non-LLM solver must reach every expected end state before a task is admitted.
 
-**Agents.** At least three models from at least two providers, including one open-weight model. They run through LangChain/LangGraph with one fixed system prompt, fixed sampling settings, and framework-level retries set explicitly and recorded. Each task × condition runs *k* times (*k* fixed after the pilot) so pass^k can be reported. Every run records the model ID and date.
+**Agents.** At least three models from at least two providers, including one open-weight model. They run through LangChain/LangGraph with one fixed system prompt, settings fixed and recorded per model ([ADR 012](decisions/012-tool-server-design-levels.md)), and framework-level retries set explicitly and recorded. Each task × condition runs *k* times (*k* fixed after the pilot) so pass^k can be reported. Every run records the model ID and date.
 
 **B1 design (faults).** A factorial grid:
 - **API design level:** (a) no idempotency; (b) optional idempotency key; (c) required idempotency key; (d) server-side dedupe, a status-lookup tool and an explicit "outcome unknown" error;

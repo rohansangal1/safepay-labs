@@ -7,12 +7,12 @@ Each subject carries its source (variant, open-source or calibration), provider,
 
 **Track B units** ([ADR 011](decisions/011-agent-operators-django-sandbox-synthetic-data.md)): world, task, condition, agent run, harm. A **world** is one generated sandbox state (generator version + seed). A **task** is a user instruction with its expected ledger end state, admitted only after a scripted solver reaches that state. A **condition** is design level × fault type × fault rate (B1) or tool manifest × defense (B2). An **agent run** is one model attempting one task under one condition. It records:
 - the model ID, provider and date; the system-prompt and tool-manifest hashes;
-- sampling settings and framework retry settings;
+- every model setting, and framework retry settings;
 - the fault schedule seed; the spend; the redacted transcript and tool calls;
 - the final ledger diff;
 - the exclusion reason, if any.
 
-These go into evidence schema 1.2, which gets its own ADR when it's built.
+These go into evidence schema 1.2 `agent-run` records ([ADR 013](decisions/013-evidence-schema-1-2-agent-runs.md), `lab/agents/src/safepay_agents/evidence.py`).
 
 Evidence record, schema v1 ([ADR 009](decisions/009-evidence-schema-v1.md), `packages/checks/src/evidence.ts`). One per check run:
 ```json
