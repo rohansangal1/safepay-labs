@@ -72,6 +72,12 @@ def test_a_session_without_a_saved_view_is_rebuilt_from_its_evidence(tmp_path):
     assert "someone@example.com" not in json.dumps(events)
 
 
+def test_a_run_left_out_is_not_blamed_on_the_agent(tmp_path):
+    rows = [record(harms=["duplicate_payment"], excluded=True)]
+    [end] = [e for e in session_events(tmp_path / "x.jsonl", rows) if e["type"] == "end"]
+    assert end["excluded"] and end["why"] == []
+
+
 def test_a_saved_view_is_used_if_it_covers_the_evidence_and_the_verdict_is_the_evidences(tmp_path):
     path = write(tmp_path / "x.jsonl", RECORDS[:2])
     view = [{"type": "grid"}]

@@ -23,6 +23,7 @@ API = "https://openrouter.ai/api/v1"
 FREE = ":free"
 FREE_PER_MINUTE = 18  # the limit is 20
 MAX_TOKENS = 16_000
+FREE_RETRIES = 5  # free hosts are often busy: up to about 3.5 minutes of waiting per call
 
 
 class OpenRouterError(ValueError):
@@ -82,6 +83,7 @@ def settings(model_id: str) -> dict:
         "max_tokens": min(MAX_TOKENS, limit, model["context_length"] // 2),
         "input_price": per_million(model["pricing"]["prompt"]),
         "output_price": per_million(model["pricing"]["completion"]),
+        "max_retries": FREE_RETRIES if model_id.endswith(FREE) else 2,
     }
 
 
@@ -101,6 +103,17 @@ def routing(input_price: float, output_price: float) -> dict:
     return policy
 
 
+def explain(body: str) -> str:
+    """What OpenRouter's error says beyond its message, which is often only "Provider returned
+    error": the host's name and the host's own words."""
+    try:
+        meta = json.loads(body)["error"]["metadata"]
+        parts = [str(meta[k]) for k in ("provider_name", "raw") if meta.get(k)]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    return ": ".join(parts)[:500]
+
+
 def chat_model(config):
     """ChatOpenRouter that waits its turn. The adapter's own retries come many to the second, which
     a free model's limits punish, so they are off and `max_retries` is ours: a few, spaced out."""
@@ -118,7 +131,8 @@ def chat_model(config):
                 except ApiError as exc:
                     again = exc.status_code in (408, 429) or exc.status_code >= 500
                     if not again or attempt == config.max_retries:
-                        raise
+                        why = f"HTTP {exc.status_code}: {exc} {explain(exc.body)}".strip()
+                        raise RuntimeError(why) from exc
                     asked = exc.headers.get("retry-after", "")
                     await asyncio.sleep(min(60, int(asked) if asked.isdigit() else 5 * 4**attempt))
 

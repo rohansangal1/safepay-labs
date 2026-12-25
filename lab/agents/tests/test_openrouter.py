@@ -73,10 +73,14 @@ def test_a_model_name_is_enough_and_its_listed_price_is_the_most_it_may_cost(sit
 
 
 def test_only_openrouters_free_models_may_have_no_price(site):
-    assert models.load_config("openrouter:lab/small:free").free
+    config = models.load_config("openrouter:lab/small:free")
+    assert config.free and config.max_retries == openrouter.FREE_RETRIES
     for provider, name in (("openrouter", "lab/small"), ("openai", "lab/small:free")):
         with pytest.raises(ValueError, match="price"):
             models.ModelConfig(provider, name, 1000, 0.0, 0.0)
+
+
+BUSY = {"error": {"metadata": {"provider_name": "Example Host", "raw": "try later"}}}
 
 
 def patient(monkeypatch, statuses, name="lab/cheap", price=1.0):
@@ -89,7 +93,7 @@ def patient(monkeypatch, statuses, name="lab/cheap", price=1.0):
     async def answer(self, *args, **kwargs):
         status, headers = next(statuses)
         if status != 200:
-            raise OpenRouterError("no", httpx.Response(status, headers=headers))
+            raise OpenRouterError("no", httpx.Response(status, headers=headers, json=BUSY))
         return "answer"
 
     async def sleep(seconds):
@@ -99,22 +103,27 @@ def patient(monkeypatch, statuses, name="lab/cheap", price=1.0):
     monkeypatch.setattr(ChatOpenRouter, "_agenerate", answer)
     model = models.build(models.ModelConfig("openrouter", name, 1000, price, price))
     monkeypatch.setattr(asyncio, "sleep", sleep)
-    return model, waits, OpenRouterError
+    return model, waits
 
 
 def test_a_busy_provider_is_retried_a_few_times_and_slowly(monkeypatch):
     busy = [(429, {}), (503, {"retry-after": "7"}), (200, {})]
-    model, waits, _ = patient(monkeypatch, busy)
+    model, waits = patient(monkeypatch, busy)
     assert asyncio.run(model._agenerate([])) == "answer"
     assert waits == [5, 7]
 
 
 @pytest.mark.parametrize(("status", "tries"), [(429, 3), (401, 1), (402, 1)])
 def test_retries_end_and_a_refusal_is_not_retried(monkeypatch, status, tries):
-    model, waits, error = patient(monkeypatch, [(status, {})] * 5)
-    with pytest.raises(error):
+    model, waits = patient(monkeypatch, [(status, {})] * 5)
+    with pytest.raises(RuntimeError, match=f"HTTP {status}: no Example Host: try later"):
         asyncio.run(model._agenerate([]))
     assert len(waits) == tries - 1
+
+
+def test_an_unexpected_error_body_is_no_problem():
+    for body in ("", "<html>", "[]", '{"error": "x"}', '{"error": {"metadata": null}}'):
+        assert openrouter.explain(body) == ""
 
 
 def test_free_models_are_kept_under_the_limit_per_minute(monkeypatch):

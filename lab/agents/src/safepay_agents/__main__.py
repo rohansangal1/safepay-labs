@@ -9,6 +9,7 @@
   `--model openrouter:<id>` needs no config file, and OpenRouter's `:free` models cost nothing.
 - `python -m safepay_agents models`: the OpenRouter models that can run the study.
 - `python -m safepay_agents runs`: browse every saved run and its output.
+- `python -m safepay_agents log FILE`: keep a session for the paper (record.py).
 - `python -m safepay_agents demo`: a short scripted grid in containers, with the live view.
 - `python -m safepay_agents watch FILE`: play a saved live view back. No Docker needed.
 - `python -m safepay_agents agent` and `egress`: what the runner and egress containers run.
@@ -32,7 +33,7 @@ from synth.serialize import dumps
 from synth.tasks import KINDS, generate_tasks
 from synth.world import generate_world
 
-from . import egress, evidence, models, openrouter, worker
+from . import egress, evidence, models, openrouter, record, worker
 from .budget import Budget
 from .conditions import FIRST, RATES, conditions
 from .execute import CONTROL, Containers, InProcess, RunnerError
@@ -148,6 +149,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     listed = sub.add_parser("models", help="list OpenRouter models that can run the study")
     listed.add_argument("--paid", action="store_true", help="the paid ones, cheapest first")
+
+    kept = sub.add_parser(
+        "log", help="keep a session: records without transcripts, and a log entry"
+    )
+    kept.add_argument("file", type=Path, help="an evidence file")
+    kept.add_argument("--as", dest="purpose", choices=record.PURPOSES, required=True)
 
     browse = sub.add_parser("runs", help="browse saved runs and their outputs")
     browse.add_argument("folders", nargs="*", type=Path, help="default: data/evidence")
@@ -393,15 +400,15 @@ def _grid(args, where, control, world, tasks, grid, agent, watch: Watch | None =
                 watch,
             )
             for cell in grid:
-                record = harness.run(cell, agent)
-                evidence.append(args.out, record)
-                records.append(record)
+                result = harness.run(cell, agent)
+                evidence.append(args.out, result)
+                records.append(result)
                 if not args.quiet:
-                    harms = ",".join(record["verdict"]["harms"]) or "-"
+                    harms = ",".join(result["verdict"]["harms"]) or "-"
                     sys.stderr.write(
                         f"{cell.task['id']} {cell.task['kind']} {cell.level.name} "
                         f"{cell.fault.kind}/{cell.fault.rate} #{cell.repeat}: "
-                        f"{record['outcome']['stop_reason']} harms={harms}\n"
+                        f"{result['outcome']['stop_reason']} harms={harms}\n"
                     )
                 if len(records) < len(grid) and (why := _why_stop(records, agent)):
                     raise RunnerError(why)
@@ -427,6 +434,13 @@ def main(argv: list[str] | None = None) -> int:
         return _replay(parser, args)
     if args.command == "models":
         return _models(parser, args)
+    if args.command == "log":
+        try:
+            target = record.keep(args.file, _repo_root(), args.purpose)
+        except (OSError, ValueError) as exc:
+            parser.error(f"log: {exc}")
+        sys.stdout.write(f"wrote {target}\nnow fill in the TODOs at the end of the research log\n")
+        return 0
     if args.command == "runs":
         return _browse(parser, args)
     if args.command == "agent":

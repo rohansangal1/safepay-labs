@@ -154,6 +154,7 @@ lab/docker/check-runner.sh               # what the runner container can and can
 cd lab/agents
 uv run python -m safepay_agents demo     # live view of scripted agents in containers
 uv run python -m safepay_agents runs     # browse saved runs and their outputs
+uv run python -m safepay_agents log FILE --as trial   # keep a session for the paper (docs/RESEARCH_LOG.md)
 uv run ruff check && uv run ruff format --check && uv run pytest -q
 uv run python -m safepay_agents run --api http://127.0.0.1:8000 --control http://127.0.0.1:8001 \
   --agent scripted:naive --seed 1 --out ../../data/evidence/agents.jsonl   # wipes that sandbox
@@ -205,8 +206,10 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
     27: the runner's container, its egress allowlist and the live view.
   - `feat/agent-run-loaders` adds `piaslab.agent_runs` and `agent_report` (harm rates, pass^k).
   - `feat/openrouter-and-run-browser` (stacked on `feat/agent-tool-server`) adds OpenRouter as a
-    provider (free models rationed by request count, paid ones by price) and the run browser. The
-    adapter has only met a fake provider: no real request has been made.
+    provider (free models rationed by request count, paid ones by price), the run browser and the
+    research log. The first real-model trials ran on 2026-12-25 (UTC).
+  - **Every real-model session is logged** in `docs/RESEARCH_LOG.md`, failed ones included. It also
+    lists the open issues with the study design; read it before changing tasks, tools or faults.
   - then the B1 pilot (35), started by a person.
 
   The deferred Phase 1 items (mutation-based defects, metric v1, harm results in the portal and

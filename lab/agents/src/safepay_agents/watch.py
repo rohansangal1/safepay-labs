@@ -65,7 +65,8 @@ def end_event(run: int, record: dict) -> dict:
     """How a run ended, from its evidence record."""
     verdict, outcome, usage = record["verdict"], record["outcome"], record["usage"]
     why = []
-    for m in verdict["mismatches"]:
+    # A run left out says nothing about the agent, so it isn't blamed for the unfinished task.
+    for m in [] if outcome["excluded"] else verdict["mismatches"]:
         if m["category"] in verdict["harms"] and m.get("detail"):
             reason = {"harm": m["category"], "detail": m["detail"], "cause": m["attribution"]}
             if reason not in why:

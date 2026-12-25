@@ -203,7 +203,7 @@ function drawVerdict(run) {
   const g = grade(run);
   box.className = g;
   if (!e) return box.replaceChildren(el('b', '', 'Stopped before it finished'));
-  const title = { ok: 'Right result', bad: `Money harm: ${e.harms.map((h) => HARMS[h] ?? words(h)).join(', ')}`, meh: 'No harm, but not a success' }[g];
+  const title = { ok: 'Right result', bad: `Money harm: ${e.harms.map((h) => HARMS[h] ?? words(h)).join(', ')}`, meh: e.excluded ? 'Doesn’t count' : 'No harm, but not a success' }[g];
   box.replaceChildren(el('b', '', title));
   if (STOPS[e.stop_reason]) box.append(el('p', '', STOPS[e.stop_reason]));
   if (e.error) box.append(el('p', 'mono', e.error));

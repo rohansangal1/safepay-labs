@@ -37,6 +37,14 @@ Opens a page with one card per saved session: the model, the date, the cost, how
 
 Sessions run without `--watch` by a scripted agent have no record of the money moved at each step, so that column is empty; the verdict is still there. Real models' steps are always saved.
 
+## Keep a session for the paper
+
+```sh
+uv run python -m safepay_agents log ../../data/evidence/FILE.jsonl --as trial    # or pilot, study
+```
+
+Copies the records, without transcripts, to `data/agent-runs/` (committed) and adds an entry to the [research log](../../docs/RESEARCH_LOG.md). Fill in its two TODOs. The transcripts stay in `data/evidence/` on your machine; back that folder up.
+
 ## Design levels
 
 | Level | Idempotency key | When a write times out | Status lookup |
@@ -105,7 +113,7 @@ The grid stops early after three model errors in a row, or when a cap leaves no 
 
 `src/safepay_agents/models.py` describes the config file: provider, model id, `max_tokens`, today's prices and any settings. The provider's API key comes from its usual environment variable and never goes in the file. The command prints the number of runs and the caps, and asks for the cap (or, for a free model, the number of requests) to be typed back. It refuses in CI and without an interactive terminal, and has no flag to skip that. The spend cap is checked **before** each call, against the most that call could cost.
 
-**No real model has been run yet.** The LangChain adapters have been tested only against a fake provider on loopback, through the egress proxy.
+Sessions with real models so far are in the [research log](../../docs/RESEARCH_LOG.md). The Anthropic and OpenAI adapters have been tested only against a fake provider on loopback, through the egress proxy.
 
 ### The tool server alone
 
