@@ -345,11 +345,14 @@ def event_objects(event: dict) -> tuple[list[str], list[str]] | None:
 
 def refused_target(event: dict, refs: dict[str, str]) -> tuple | None:
     """The `(movement type, target)` a stale_conflict's refused create request was for, from the
-    object ids it named. None for other events (a refused confirm names its intent, whose target
-    `_intent_targets` knows) and for a request that named too little to have a target."""
+    object ids it named. None for other events, and for a request that named too little to have a
+    target. A refused confirm or cancel is for the intent in its path, whose target
+    `_intent_targets` knows; the API ignores its body, so other objects named there say nothing."""
     refused = (event.get("detail") or {}).get("refused")
     movement = OPERATION_MOVEMENT.get(event.get("operation") or "")
     if event.get("kind") != "stale_conflict" or not refused or movement is None:
+        return None
+    if not event["operation"].startswith("create_"):
         return None
     to_ref = {public: ref for ref, public in refs.items()}
     named = {role: to_ref.get(i, i) for role, i in refused.items()}

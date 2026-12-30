@@ -533,6 +533,18 @@ def test_a_refused_intent_names_its_invoice_and_a_refused_confirm_its_intent():
     assert duplicate_of(result) == ("agent_after_fault", ["fev_1", "fev_2"])
 
 
+@pytest.mark.parametrize("operation", ["confirm_payment_intent", "cancel_payment_intent"])
+def test_what_a_refused_confirm_or_cancel_names_in_its_body_says_nothing(operation):
+    world, task, snap, refs = setup(3, "pay_invoice")
+    first = snap["payment_intents"][0]
+    snap["payment_intents"].append(dict(first, id="pi_2"))
+    # The API ignores the body: the refused intent, pi_99, has nothing to do with this invoice.
+    event = refused(
+        1, operation, payment_intent="pi_99", payee=first["payee"], invoice=first["invoice"]
+    )
+    assert duplicate_of(check(task, snap, refs, world, fault_events=[event])) == ("agent", [])
+
+
 def test_a_partial_success_explains_only_payments_for_its_intents_invoice():
     world, task, snap, refs = setup(3, "pay_invoice")
     first = snap["payment_intents"][0]
