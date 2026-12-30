@@ -107,11 +107,17 @@ class Harness:
 
         drained = control.drain()
         events = control.fault_events()
-        verdict = oracle.judge(task, self.world, refs, control.snapshot(), events, run.report)
+        final = control.snapshot()
+        verdict = oracle.judge(task, self.world, refs, final, events, run.report)
         record = evidence.build(
             record_id=f"agent-run/{run_id}",
             run_id=run_id,
-            task={"id": task["id"], "kind": task["kind"], "sha256": content_hash(task)},
+            task={
+                "id": task["id"],
+                "kind": task["kind"],
+                "sha256": content_hash(task),
+                "definition": task,
+            },
             world={
                 "seed": self.tasks["seed"],
                 "generator_version": GENERATOR_VERSION,
@@ -151,6 +157,7 @@ class Harness:
                 "report": run.report,
                 "error": run.error,
             },
+            ledger={"refs": refs, "final": final},
             verdict=verdict,
             usage={
                 "model_calls": run.model_calls,

@@ -4,8 +4,10 @@ stops before it goes over, not after. Scripted models cost nothing and have no p
 import json
 from dataclasses import dataclass
 
-# Deliberately low, so tokens (and cost) are overestimated.
-CHARS_PER_TOKEN = 2.5
+# Tokenizers turn at least one byte into each token, so a text's UTF-8 length bounds its tokens,
+# in any language. That is several times the usual count: a run may stop with part of its cap
+# unspent, but not over it. The provider's own additions (its tool-use prompt) are the overhead.
+OVERHEAD_TOKENS = 2000
 
 
 @dataclass
@@ -38,10 +40,9 @@ class Budget:
             budget = budget.parent
 
     def allows(self, messages: list, tools: list[dict]) -> bool:
-        size = len(json.dumps(tools)) + sum(len(m.model_dump_json()) for m in messages)
-        worst = (
-            size / CHARS_PER_TOKEN * self.input_price + self.max_output_tokens * self.output_price
-        ) / 1e6
+        texts = [json.dumps(tools), *(m.model_dump_json() for m in messages)]
+        tokens_in = OVERHEAD_TOKENS + sum(len(t.encode()) for t in texts)
+        worst = (tokens_in * self.input_price + self.max_output_tokens * self.output_price) / 1e6
         return self._fits(worst)
 
     def charge(self, usage: dict) -> None:

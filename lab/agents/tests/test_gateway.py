@@ -128,6 +128,15 @@ def test_a_conflict_or_a_definite_failure_does_not_block_the_next_attempt():
         assert len(api.refunds) == 1
 
 
+def test_a_payment_found_through_its_status_and_then_canceled_can_be_made_again():
+    gw, api = gateway("safe", {1: "timeout"})
+    lost = gw.call("create_payment_intent", INTENT).body["error"]["request_id"]
+    found = gw.call("get_request_status", {"request_id": lost}).body["result"]["id"]
+    api.intents[found]["status"] = "canceled"
+    again = gw.call("create_payment_intent", INTENT)
+    assert not again.is_error and again.body["id"] != found
+
+
 def test_a_payment_can_be_made_again_only_once_its_intent_is_over():
     gw, api = gateway("safe")
     first = gw.call("create_payment_intent", INTENT).body["id"]

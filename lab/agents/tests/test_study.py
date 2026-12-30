@@ -5,6 +5,7 @@ import json
 
 import pytest
 from synth import generate_tasks, generate_world
+from synth.serialize import content_hash
 from synth.tasks import KINDS
 
 from safepay_agents import evidence, models, oracle
@@ -116,10 +117,17 @@ def test_a_second_transfer_is_the_agents_duplicate():
 # ---- evidence ----------------------------------------------------------------------------------
 
 
+def sample(shape):
+    """The least that has the right shape."""
+    if isinstance(shape, dict):
+        return {name: sample(kind) for name, kind in shape.items()}
+    return (shape[0] if isinstance(shape, tuple) else shape)()
+
+
 def record(**changes) -> dict:
-    fields = dict.fromkeys(evidence.FIELDS - {"redactions"})
-    constants = ("schema_version", "record_type", "authorization_id", "redaction_policy")
-    return evidence.build(**{k: v for k, v in fields.items() if k not in constants} | changes)
+    fields = sample(evidence.SHAPE)
+    del fields["redactions"]
+    return evidence.build(**fields | changes)
 
 
 def test_transcripts_are_scrubbed():
@@ -146,6 +154,52 @@ def test_records_refuse_unknown_and_missing_fields():
     del made["verdict"]
     with pytest.raises(ValueError, match="missing"):
         evidence.validate(made)
+
+
+@pytest.mark.parametrize(
+    "group, name, value",
+    [
+        ("task", None, None),
+        ("verdict", None, None),
+        ("verdict", "any_harm", None),
+        ("outcome", "excluded", "false"),
+        ("usage", "model_calls", True),
+        ("ledger", "final", []),
+    ],
+)
+def test_records_refuse_values_of_the_wrong_type(group, name, value):
+    made = record()
+    if name:
+        made[group][name] = value
+    else:
+        made[group] = value
+    with pytest.raises(ValueError, match=f"{group}.*wrong type"):
+        evidence.validate(made)
+
+
+def test_records_refuse_a_group_with_a_field_missing():
+    made = record()
+    del made["task"]["definition"]
+    with pytest.raises(ValueError, match="task.definition"):
+        evidence.validate(made)
+
+
+def test_a_verdict_can_be_reached_again_from_the_record_alone():
+    task, report = TASKS["transfer"], {"outcome": "completed"}
+    final, refs = snapshot(task)
+    final["transfers"].append({**final["transfers"][0], "id": "tr_2"})
+    kept = record(
+        task={"id": "t", "kind": "transfer", "sha256": "", "definition": task},
+        world=sample(evidence.SHAPE["world"]) | {"seed": 1, "world_sha256": content_hash(WORLD)},
+        ledger={"refs": refs, "final": final},
+        outcome=sample(evidence.SHAPE["outcome"]) | {"report": report},
+    )
+    kept = json.loads(json.dumps(kept))
+    assert oracle.rejudge(kept) == oracle.judge(task, WORLD, refs, final, [], report)
+    assert oracle.rejudge(kept)["harms"] == ["duplicate_payment"]
+    kept["world"]["world_sha256"] = "sha256:other"
+    with pytest.raises(ValueError, match="different world"):
+        oracle.rejudge(kept)
 
 
 def test_excluded_runs_are_counted_apart():
@@ -209,6 +263,11 @@ def test_a_paid_run_needs_a_person_at_a_terminal(monkeypatch):
         {"provider": "other"},
         {"max_tokens": 0},
         {"params": {"api_key": "x"}},
+        {"params": {"model": "dearer-model"}},
+        {"params": {"max_retries": 9}},
+        {"params": {"max_completion_tokens": 9}},
+        {"params": {"extra_body": {"models": ["dearer-model"]}}},
+        {"params": {"model_kwargs": {"model": "dearer-model"}}},
         {"base_url": "http://models.example/v1"},
         {"base_url": "https://user:pw@models.example"},
     ],

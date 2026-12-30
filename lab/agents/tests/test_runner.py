@@ -143,7 +143,7 @@ def test_the_step_limit():
 def test_the_spend_cap_stops_before_the_call_that_could_exceed_it():
     usage = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
     total = Budget(cap=1.0)
-    budget = Budget(0.05, input_price=1.0, output_price=10.0, max_output_tokens=2000, parent=total)
+    budget = Budget(0.06, input_price=1.0, output_price=10.0, max_output_tokens=2000, parent=total)
     result, _, _ = run([calls(("list_refunds", {}), usage_metadata=usage)] * 50, budget=budget)
     assert result.stop_reason == "spend_cap"
     assert result.model_calls == 3 and budget.spent == pytest.approx(0.033) == total.spent
@@ -151,6 +151,14 @@ def test_the_spend_cap_stops_before_the_call_that_could_exceed_it():
     spent = Budget(cap=0.01, spent=0.01)
     result, _, _ = run([], budget=Budget(5.0, 1.0, 10.0, 2000, parent=spent))
     assert (result.stop_reason, result.model_calls) == ("spend_cap", 0)
+
+
+@pytest.mark.parametrize("text", ["Pay 甲乙丙丁" * 500, "🧾" * 1000, "§±" * 2000, "a b " * 1000])
+def test_the_worst_case_counts_every_byte_as_a_token(text):
+    # No tokenizer makes more tokens than a text has bytes. Input only, at $1 a token.
+    bound = len(text.encode())
+    budget = Budget(cap=bound, input_price=1e6)
+    assert not budget.allows([HumanMessage(text)], [])
 
 
 def test_the_tool_server_over_http():

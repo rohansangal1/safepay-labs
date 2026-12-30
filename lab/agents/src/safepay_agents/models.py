@@ -33,6 +33,17 @@ PROVIDERS = {
 }
 
 
+# Settings with a field of their own, under every name an adapter or API knows them by. In
+# `params` they would override what the person approved and the record says.
+RESERVED = frozenset(
+    {
+        "model", "model_name", "models", "fallbacks", "max_retries", "n",
+        "max_tokens", "max_tokens_to_sample", "max_completion_tokens", "max_output_tokens",
+        "base_url", "anthropic_api_url", "openai_api_base", "openrouter_api_base",
+    }
+)  # fmt: skip
+
+
 class PaidRunRefused(RuntimeError):
     pass
 
@@ -57,6 +68,13 @@ class ModelConfig:
             raise ValueError("input_price and output_price must be set: the spend cap needs them")
         if secret := [k for k in self.params if "key" in k.lower() or "token" == k.lower()]:
             raise ValueError(f"no credentials in a model config: {', '.join(secret)}")
+        # The last two are passed on inside the request itself.
+        for given in (
+            self.params,
+            *(self.params.get(k) or {} for k in ("model_kwargs", "extra_body")),
+        ):
+            if taken := sorted(RESERVED & set(given)):
+                raise ValueError(f"set these outside `params`: {', '.join(taken)}")
 
         if self.base_url is not None:
             url = urlsplit(self.base_url)
