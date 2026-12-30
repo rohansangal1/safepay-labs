@@ -146,3 +146,21 @@ def test_the_report_says_what_it_can_not_support(write, tmp_path, capsys):
     assert text.strip() == (out / "report.md").read_text().strip()
     assert "one task: no interval" in text and "$1.00 spent" in text
     assert (out / "any_harm.csv").exists()
+
+
+@pytest.mark.parametrize(
+    "group, name", [("outcome", "excluded"), ("verdict", "success"), ("verdict", "any_harm")]
+)
+@pytest.mark.parametrize("value", [None, "false", 0])
+def test_a_flag_that_is_not_true_or_false_is_refused(write, group, name, value):
+    record = make(1)
+    record[group][name] = value
+    with pytest.raises(AgentRunSchemaError, match=f"{group}.{name}"):
+        load_agent_runs(write([record]))
+
+
+def test_k_zero_is_refused_not_replaced(write, tmp_path, capsys):
+    out = tmp_path / "report"
+    with pytest.raises(SystemExit):
+        agent_report.main([str(write([make(1)])), "--k", "0", "--out", str(out)])
+    assert not out.exists()

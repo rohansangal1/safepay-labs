@@ -89,9 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         data = load_agent_runs(args.files)
-        text, tables = report(
-            data, args.k or int(data["repeat"].max()), args.resamples, args.seed
-        )
+        k = int(data["repeat"].max()) if args.k is None else args.k
+        text, tables = report(data, k, args.resamples, args.seed)
     except (AgentRunSchemaError, ValueError) as err:
         parser.error(str(err))
     args.out.mkdir(parents=True, exist_ok=True)

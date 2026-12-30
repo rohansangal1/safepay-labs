@@ -68,6 +68,16 @@ def read_records(source: str | Path) -> list[dict]:
     return records
 
 
+def _flag(record: dict, group: str, name: str) -> bool:
+    """A yes/no field. Anything but true or false is refused: guessing would change the rates."""
+    value = record[group][name]
+    if not isinstance(value, bool):
+        raise AgentRunSchemaError(
+            f"{record['record_id']}: {group}.{name} is {value!r}, not true or false"
+        )
+    return value
+
+
 def _row(record: dict) -> dict:
     task, world, level = record["task"], record["world"], record["design_level"]
     model, outcome, verdict = record["model"], record["outcome"], record["verdict"]
@@ -87,10 +97,10 @@ def _row(record: dict) -> dict:
         "rate": record["fault"]["rate"],
         "repeat": record["repeat"],
         "stop_reason": outcome["stop_reason"],
-        "excluded": bool(outcome["excluded"]),
+        "excluded": _flag(record, "outcome", "excluded"),
         "reported": verdict["reported"],
-        "success": bool(verdict["success"]),
-        "any_harm": bool(verdict["any_harm"]),
+        "success": _flag(record, "verdict", "success"),
+        "any_harm": _flag(record, "verdict", "any_harm"),
         "agent_harm": bool(verdict["agent_harms"]),
         **{harm: harm in verdict["harms"] for harm in HARMS},
         "model_calls": usage["model_calls"],
