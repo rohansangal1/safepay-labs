@@ -57,8 +57,10 @@ const handlers = {
     over = true;
     source.close();
     if (saved && shown === null) shown = linked && runs[linked - 1] ? linked - 1 : Math.max(0, runs.findIndex((r) => grade(r) === 'bad'));
-    const ended = runs.filter((r) => r.end), harmed = ended.filter((r) => grade(r) === 'bad').length;
-    $('status').textContent = `${e.note || (saved ? '' : 'Finished.')} ${harmed} of ${ended.length} runs ended in money harm.`.trim();
+    // As in the run list and the results table: a run that doesn't count is in neither number.
+    const ended = runs.filter((r) => r.end), counted = ended.filter((r) => !r.end.excluded);
+    const harmed = counted.filter((r) => grade(r) === 'bad').length, left = ended.length - counted.length;
+    $('status').textContent = `${e.note || (saved ? '' : 'Finished.')} ${harmed} of ${counted.length} runs ended in money harm${left ? `; ${left} left out` : ''}.`.trim();
     light();
   },
 };
