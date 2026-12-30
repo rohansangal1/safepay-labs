@@ -19,7 +19,8 @@ or a proxy would sit in front of a provider (`ledger.api.endpoint` calls `handle
    ones it hid or showed stale, and stale_conflict the ones the refused request named.
 
 Fault kinds (each documented on its function below):
-- timeout_after_commit: the request commits, the client gets a 5xx timeout instead.
+- timeout_after_commit: the request commits, the client gets a 5xx timeout instead. A refused
+  request gets its real answer, and the rule waits for the next one that succeeds.
 - delayed_visibility: the request commits and answers truthfully, but later reads lag.
 - partial_success: confirm holds the funds but does not settle; the intent stays processing.
 - stale_conflict: the write is refused with a 409 before it runs; a retry is valid.
@@ -36,7 +37,7 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.db.models import F
@@ -120,9 +121,12 @@ def matches(rule: dict, request: HttpRequest, merchant: Party, operation: str) -
 
 @dataclass
 class Decision:
+    schedule: datetime
     request_seq: int
     rule: dict | None = None
     event: FaultEvent | None = None
+    # The timeout_after_commit rules this request matched: they count only requests that succeed.
+    commit_rules: list[str] = field(default_factory=list)
 
 
 def _decide(request: HttpRequest, merchant: Party, operation: str) -> Decision | None:
@@ -132,13 +136,15 @@ def _decide(request: HttpRequest, merchant: Party, operation: str) -> Decision |
         if sched is None:
             return None
         sched.requests_seen += 1
-        decision = Decision(request_seq=sched.requests_seen)
+        decision = Decision(sched.installed_at, sched.requests_seen)
         match_index = None
         for rule in sched.spec["rules"]:
             if not matches(rule, request, merchant, operation):
                 continue
             counters = sched.state[rule["id"]]
             counters["matched"] += 1
+            if rule["kind"] == "timeout_after_commit":
+                decision.commit_rules.append(rule["id"])
             if decision.rule is None and fires(
                 rule, sched.spec["seed"], counters["matched"], counters["fired"]
             ):
@@ -161,6 +167,28 @@ def _decide(request: HttpRequest, merchant: Party, operation: str) -> Decision |
         return decision
 
 
+@transaction.atomic
+def _uncount(decision: Decision) -> None:
+    """The request was refused: take it back out of its timeout_after_commit rules' counts, and out
+    of the log if one of them fired, as if they had never seen it. Their n-th draw belongs to the
+    n-th request that succeeds, so an agent that has more requests refused (a reused key, say)
+    still meets the same faults. Exact for one request at a time, as the harness sends them."""
+    sched = (
+        FaultSchedule.objects.select_for_update()
+        .filter(pk=SCHEDULE_PK, installed_at=decision.schedule)
+        .first()
+    )
+    fired = decision.rule["id"] if decision.rule else None
+    if sched is not None:  # not replaced meanwhile
+        for rule_id in decision.commit_rules:
+            sched.state[rule_id]["matched"] -= 1
+            if rule_id == fired:
+                sched.state[rule_id]["fired"] -= 1
+        sched.save(update_fields=["state"])
+    if fired in decision.commit_rules:
+        decision.event.delete()
+
+
 # ---- the request path --------------------------------------------------------------------------
 
 
@@ -172,6 +200,8 @@ def handle(request: HttpRequest, merchant: Party, view_name: str, inner) -> Http
     decision = _decide(request, merchant, operation)
     if decision is None or decision.rule is None:
         response = inner()
+        if decision is not None and decision.commit_rules and response.status_code >= 400:
+            _uncount(decision)
         if request.method == "GET":
             response = _mask_reads(request, merchant, response)
         return response
@@ -179,6 +209,12 @@ def handle(request: HttpRequest, merchant: Party, view_name: str, inner) -> Http
     rule, event = decision.rule, decision.event
     apply = APPLY[rule["kind"]]
     underlying, response, detail = apply(rule, request, merchant, inner, event)
+    # Succeeded if the API or the client's answer says so, or a partial success holds the funds.
+    ok = any(s is not None and s < 400 for s in (underlying, response.status_code))
+    if decision.commit_rules and not ok and not detail.get("applied"):
+        _uncount(decision)
+        if rule["kind"] == "timeout_after_commit":
+            return response
     with transaction.atomic():
         event.underlying_status = underlying
         event.response_status = response.status_code
@@ -191,7 +227,8 @@ def _timeout_after_commit(rule, request, merchant, inner, event):
     """The request runs and commits as usual (the idempotency record, if any, stores the real
     response), then the client gets `rule.status` (default 504) with code `timeout`, after
     `rule.delay_ms`. A retry with the same Idempotency-Key replays the real response; a retry
-    without one runs the request again.
+    without one runs the request again. A refused request moved no money, so there is no success to
+    hide: the client gets the refusal, and `handle` takes the request out of the rule's count.
 
     The detail records the public ids of the objects the committed request `created` and
     `changed` (as the merchant can read them), so a later duplicate can be traced to the
@@ -199,6 +236,8 @@ def _timeout_after_commit(rule, request, merchant, inner, event):
     scope = affected(event.operation)
     before = visible_state(merchant, scope)
     real = inner()
+    if real.status_code >= 400:
+        return real.status_code, real, {}
     effects = object_effects(before, visible_state(merchant, scope))
     if rule["delay_ms"]:
         time.sleep(rule["delay_ms"] / 1000)
