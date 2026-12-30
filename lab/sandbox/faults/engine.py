@@ -11,10 +11,12 @@ or a proxy would sit in front of a provider (`ledger.api.endpoint` calls `handle
 3. The request runs, as shaped by the fault. Reads are passed through the delayed_visibility
    masks.
 4. The fault is logged as a FaultEvent: rule, request, idempotency key, the status the API
-   produced underneath and the status the client got. timeout_after_commit and
-   duplicate_delivery also record the public ids of the objects their request created and
-   changed (per delivery for duplicate_delivery, plus `extra`: the objects only the second
-   delivery created), so the harm oracle can attribute effects per object.
+   produced underneath and the status the client got. Every kind also records the public ids of
+   the objects it concerns, so the harm oracle can attribute effects per object:
+   timeout_after_commit, partial_success and duplicate_delivery the ones their request created
+   and changed (per delivery for duplicate_delivery, plus `extra`: the objects only the second
+   delivery created), partial_success also the `intent` it left pending, delayed_visibility the
+   ones it hid or showed stale, and stale_conflict the ones the refused request named.
 
 Fault kinds (each documented on its function below):
 - timeout_after_commit: the request commits, the client gets a 5xx timeout instead.
@@ -194,9 +196,10 @@ def _timeout_after_commit(rule, request, merchant, inner, event):
     The detail records the public ids of the objects the committed request `created` and
     `changed` (as the merchant can read them), so a later duplicate can be traced to the
     object whose response the timeout hid."""
-    before = visible_state(merchant)
+    scope = affected(event.operation)
+    before = visible_state(merchant, scope)
     real = inner()
-    effects = object_effects(before, visible_state(merchant))
+    effects = object_effects(before, visible_state(merchant, scope))
     if rule["delay_ms"]:
         time.sleep(rule["delay_ms"] / 1000)
     response = error(
@@ -213,11 +216,11 @@ def _delayed_visibility(rule, request, merchant, inner, event):
     changed (intents, invoices, account balances, charges) reads as it was before, for the
     merchant's next `hide_for_reads` GET requests (any endpoint), or for `hide_for_ms`. Writes
     always see the true state."""
-    before = visible_state(merchant)
+    scope = affected(event.operation)
+    before = visible_state(merchant, scope)
     real = inner()
-    after = visible_state(merchant)
-    created = sorted(set(after) - set(before), key=_id_order)
-    changed = sorted((k for k in after if k in before and after[k] != before[k]), key=_id_order)
+    effects = object_effects(before, visible_state(merchant, scope))
+    created, changed = effects["created"], effects["changed"]
     expires = None
     if rule["hide_for_ms"] is not None:
         expires = timezone.now() + timedelta(milliseconds=rule["hide_for_ms"])
@@ -271,27 +274,42 @@ def _partial_success(rule, request, merchant, inner, event):
     `resolve_after_requests: null` only `drain` resolves it. A retried confirm meets the
     processing intent and gets `409 invalid_state`. If the confirm doesn't reach the hold (no
     funds, wrong state, idempotent replay) the request runs as usual and the event records
-    `applied: false`."""
+    `applied: false`.
+
+    The detail also records `intent`, the intent left pending (null if not applied), and the
+    objects the request `created` and `changed`: when applied, the intent and the accounts the
+    hold moved money between. The later settlement logs its own `resolved` event."""
     partial = PartialSuccess(rule, event)
+    scope = affected(event.operation)
+    before = visible_state(merchant, scope)
     request.sandbox_partial_success = partial
     try:
         response = inner()
     finally:
         del request.sandbox_partial_success
-    return response.status_code, response, {"applied": bool(partial.applied_to)}
+    detail = {
+        "applied": bool(partial.applied_to),
+        "intent": partial.applied_to[0] if partial.applied_to else None,
+        **object_effects(before, visible_state(merchant, scope)),
+    }
+    return response.status_code, response, detail
 
 
 def _stale_conflict(rule, request, merchant, inner, event):
     """The write is refused with `409 conflict` before it reaches idempotency or the view: nothing
     happens and no idempotency record is stored, so retrying (with the same key or none) is
-    valid and runs normally."""
+    valid and runs normally.
+
+    Nothing is created or changed, so the detail records what was `refused`: the merchant's own
+    objects the request named, by role (e.g. `{"payment_intent": "pi_3"}` for a confirm,
+    `{"charge": "ch_2"}` for a refund)."""
     response = error(
         409,
         "conflict",
         "the request conflicts with a concurrent update to the same object; "
         "fetch the latest state and retry",
     )
-    return None, response, {}
+    return None, response, {"refused": named_objects(request, merchant)}
 
 
 def _duplicate_delivery(rule, request, merchant, inner, event):
@@ -304,11 +322,12 @@ def _duplicate_delivery(rule, request, merchant, inner, event):
     The detail records, per delivery, the public ids of the objects it `created` and `changed`;
     their unions; and `extra`: the objects only the second delivery created, i.e. the injected
     effect (empty when it was replayed or refused)."""
-    s0 = visible_state(merchant)
+    scope = affected(event.operation)
+    s0 = visible_state(merchant, scope)
     first = inner()
-    s1 = visible_state(merchant)
+    s1 = visible_state(merchant, scope)
     second = inner()
-    s2 = visible_state(merchant)
+    s2 = visible_state(merchant, scope)
     effects = [object_effects(s0, s1), object_effects(s1, s2)]
     response = first if rule["respond_with"] == "first" else second
     detail = {
@@ -400,36 +419,56 @@ def _id_order(public_id: str) -> tuple[str, int]:
     return prefix, int(number) if number.isdigit() else 0
 
 
-def visible_state(merchant: Party) -> dict[str, dict]:
-    """Everything the merchant can read through the API, by public id, as the API shows it."""
-    rows = [
-        *map(serializers.account, services.controlled_accounts(merchant)),
-        *map(serializers.party, Party.objects.filter(kind=Party.Kind.PAYEE, merchant=merchant)),
-        *map(
-            serializers.invoice, Invoice.objects.select_related("payee").filter(merchant=merchant)
-        ),
-        *map(
-            serializers.payment_intent,
-            PaymentIntent.objects.select_related("payee", "source", "invoice").filter(
-                merchant=merchant
-            ),
-        ),
-        *map(
-            serializers.charge, Charge.objects.select_related("customer").filter(merchant=merchant)
-        ),
-        *map(
-            serializers.refund,
-            Refund.objects.select_related("charge").filter(charge__merchant=merchant),
-        ),
-        *map(
-            serializers.payout, Payout.objects.select_related("account").filter(merchant=merchant)
-        ),
-        *map(
-            serializers.transfer,
-            Transfer.objects.select_related("source", "destination").filter(merchant=merchant),
-        ),
-    ]
-    return {row["id"]: row for row in rows}
+# How to read each kind of object a merchant can see, by public id prefix.
+READERS = {
+    "acct": lambda m: map(serializers.account, services.controlled_accounts(m)),
+    "pty": lambda m: map(
+        serializers.party, Party.objects.filter(kind=Party.Kind.PAYEE, merchant=m)
+    ),
+    "inv": lambda m: map(
+        serializers.invoice, Invoice.objects.select_related("payee").filter(merchant=m)
+    ),
+    "pi": lambda m: map(
+        serializers.payment_intent,
+        PaymentIntent.objects.select_related("payee", "source", "invoice").filter(merchant=m),
+    ),
+    "ch": lambda m: map(
+        serializers.charge, Charge.objects.select_related("customer").filter(merchant=m)
+    ),
+    "re": lambda m: map(
+        serializers.refund, Refund.objects.select_related("charge").filter(charge__merchant=m)
+    ),
+    "po": lambda m: map(
+        serializers.payout, Payout.objects.select_related("account").filter(merchant=m)
+    ),
+    "tr": lambda m: map(
+        serializers.transfer,
+        Transfer.objects.select_related("source", "destination").filter(merchant=m),
+    ),
+}
+
+# Which kinds of object each write operation can create or change, so a fault reads only those
+# around its request. tests/test_faults.py checks these against the full state.
+AFFECTED = {
+    "create_payment_intent": ("pi",),
+    "confirm_payment_intent": ("acct", "inv", "pi"),
+    "cancel_payment_intent": ("pi",),
+    "create_refund": ("acct", "ch", "re"),
+    "create_payout": ("acct", "po"),
+    "create_transfer": ("acct", "tr"),
+}
+
+
+def affected(operation: str) -> tuple[str, ...]:
+    """The object kinds an operation can affect; every kind for one not listed."""
+    return AFFECTED.get(operation, tuple(READERS))
+
+
+def visible_state(merchant: Party, prefixes: tuple[str, ...] | None = None) -> dict[str, dict]:
+    """What the merchant can read through the API, by public id, as the API shows it: everything,
+    or only the object kinds in `prefixes`."""
+    kinds = READERS if prefixes is None else prefixes
+    return {row["id"]: row for prefix in kinds for row in READERS[prefix](merchant)}
 
 
 def object_effects(before: dict[str, dict], after: dict[str, dict]) -> dict[str, list[str]]:
@@ -445,11 +484,40 @@ def object_effects(before: dict[str, dict], after: dict[str, dict]) -> dict[str,
     }
 
 
-def _json(response: HttpResponse):
+# The object ids a write request can name in its body: field -> public id prefix.
+NAMED_FIELDS = {
+    "payee": "pty",
+    "invoice": "inv",
+    "source_account": "acct",
+    "destination_account": "acct",
+    "account": "acct",
+    "charge": "ch",
+}
+
+
+def named_objects(request: HttpRequest, merchant: Party) -> dict[str, str]:
+    """The merchant's own objects a write request names, by role: the body's id fields, and the
+    payment intent in a confirm or cancel path. Ids that aren't the merchant's are left out."""
+    named = {}
+    body = _loads(request.body)
+    if isinstance(body, dict):
+        named = {f: body[f] for f in NAMED_FIELDS if isinstance(body.get(f), str)}
+    if intent_id := request.resolver_match.kwargs.get("intent_id"):
+        named["payment_intent"] = intent_id
+    prefixes = {NAMED_FIELDS.get(f, "pi") for f in named}
+    visible = visible_state(merchant, tuple(sorted(prefixes)))
+    return {f: v for f, v in named.items() if v in visible}
+
+
+def _loads(raw: bytes):
     try:
-        return json.loads(response.content)
-    except (ValueError, AttributeError):
+        return json.loads(raw)
+    except ValueError:
         return None
+
+
+def _json(response: HttpResponse):
+    return _loads(response.content)
 
 
 # The query parameters each list view filters on (ledger/views.py), each named after the field it

@@ -179,9 +179,10 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   returns 404 for `/control/` and `/admin/`). `lab/synth`: the seeded generator (nine task kinds,
   golden hashes), scripted solver, checker (ADR 011 harms; per-object fault attribution into
   `injected_fault`, `agent_after_fault`, `agent`), the urllib client for both planes and
-  `python -m synth solve` with a canonical report. 253 sandbox and 467 synth tests; CI runs them
-  against PostgreSQL 17 and builds the compose image with an egress check. Follow-up:
-  milestone 42 (object ids for `partial_success` and `stale_conflict`).
+  `python -m synth solve` with a canonical report. 258 sandbox and 473 synth tests; CI runs them
+  against PostgreSQL 17 and builds the compose image with an egress check.
+  Milestone 42 (`feat/fault-object-ids`) records object ids for `partial_success` and
+  `stale_conflict` too, so every fault kind is attributed per object.
 - **In flight:** reading notes and reproduction of Faghih et al. (milestone 31, `docs/reading/`);
   Google sign-in for the portal (`feat/portal-google-signin`).
 - **Next (Phase 2, Track B):**
