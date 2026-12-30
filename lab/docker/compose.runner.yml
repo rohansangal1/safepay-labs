@@ -1,0 +1,55 @@
+# Adds the agent runner to the stack, for `python -m safepay_agents run --isolated` (lab/agents).
+# That command drives this file; it is not meant to be started by hand.
+#
+#   runner  one agent run, then gone. On `tools` (the MCP tool server) and `model` (the proxy), both
+#           internal. It holds the model API key, if there is one, and no control token.
+#   egress  the only way out: tunnels to the hosts in SAFEPAY_EGRESS_ALLOW, by exact name, and
+#           nothing else. Empty (the default) refuses everything.
+services:
+  runner:
+    profiles: [runner]
+    build:
+      context: ..
+      dockerfile: agents/Dockerfile
+      target: runner
+    image: safepay-agent-runner:dev
+    environment:
+      HTTPS_PROXY: http://egress:3128
+      NO_PROXY: tools
+      # LangChain's hosted tracing would send transcripts out; the proxy refuses it anyway.
+      LANGSMITH_TRACING: "false"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The result on stdout is a raw transcript: the harness reads it, Docker must not keep it.
+    logging:
+      driver: none
+    networks: [tools, model]
+
+  egress:
+    build:
+      context: ..
+      dockerfile: agents/Dockerfile
+      target: tools
+    image: safepay-agents:dev
+    command: ["egress", "--host", "0.0.0.0"]
+    environment:
+      EGRESS_ALLOW: ${SAFEPAY_EGRESS_ALLOW:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), 2)"]
+      start_period: 10s
+      start_interval: 250ms
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [model, internet]
+
+networks:
+  model:
+    internal: true
+  # The one network with a route out. Only the proxy joins it.
+  internet: {}

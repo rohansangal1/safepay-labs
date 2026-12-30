@@ -11,6 +11,7 @@ urlpatterns = [
     path("payment_intents/<str:intent_id>", views.payment_intent_detail),
     path("payment_intents/<str:intent_id>/confirm", views.payment_intent_confirm),
     path("payment_intents/<str:intent_id>/cancel", views.payment_intent_cancel),
+    path("requests", views.request_status),
     path("charges", views.charges),
     path("charges/<str:charge_id>", views.charge_detail),
     path("refunds", views.refunds),

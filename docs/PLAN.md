@@ -30,10 +30,10 @@ Vulnerability work stays confined to owned and locally run open-source software
 | PIAS engine, checks, harm oracle | TypeScript, Node type stripping, zero deps | `packages/` | Built |
 | Reference checkout, fake provider | TypeScript, `node:sqlite` | `lab/emulator`, `lab/subjects/reference` | Built |
 | Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built, with fault layer and test-control API (own port and network) |
-| Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | New |
-| Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | New |
+| Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | v0 built, four design levels |
+| Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | v0 built and calibrated with scripted agents; no real model run yet |
 | Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | v0 built (worlds, tasks with expected end states, fault schedules, scripted solver, checker); tool manifests to do |
-| Isolation | Docker + compose, one fresh stack per run, egress allowlist | `lab/docker/` | Sandbox + Postgres built; tool server, runner, allowlist to do |
+| Isolation | Docker + compose, one fresh stack per run, egress allowlist | `lab/docker/` | Built: sandbox, Postgres, tool server, and a runner container per run whose only way out is an allowlisting proxy |
 | Analysis | Python (uv), pandas, seeded bootstrap | `analysis/` | Built, to extend |
 | Researcher portal | FastAPI gate + static portal, Neon Postgres | `portal/`, `api/`, `site/` | Built, ingest to do |
 
@@ -150,12 +150,10 @@ as task inputs, and as a channel for injected instructions. It would need its ow
 
 ## Open decisions (need input or an ADR)
 1. The model list and the per-run and total spend caps for Track B.
-2. Evidence schema 1.2 fields for agent runs, and redaction of transcripts.
-3. B1 fault rates and *k*, fixed after the pilot.
-4. Where the agent harm oracle lives: Python in `lab/agents` (current plan) or TypeScript beside
-   `packages/oracle`.
-5. Whether a Django checkout joins Track A's variant set.
-6. Venue for the Track B write-up (workshop vs. preprint only).
-7. Track A: the variant matrix, which open-source platform(s), and how the portal stores runs.
-8. What the ML component is for, if anything.
-9. About-section specifics (name/contact/ORCID); custom domain at release.
+2. B1 fault rates and *k*, fixed after the pilot.
+3. Whether B1 adds an ablation of the `safe` level's three parts (ADR 012).
+4. Whether a Django checkout joins Track A's variant set.
+5. Venue for the Track B write-up (workshop vs. preprint only).
+6. Track A: the variant matrix, which open-source platform(s), and how the portal stores runs.
+7. What the ML component is for, if anything.
+8. About-section specifics (name/contact/ORCID); custom domain at release.

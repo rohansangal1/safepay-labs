@@ -30,13 +30,18 @@ def inspect() -> dict:
     return load("compose.inspect.yml")
 
 
+@pytest.fixture(scope="module")
+def runner() -> dict:
+    return load("compose.runner.yml")
+
+
 def networks_of(service: dict) -> set[str]:
     nets = service.get("networks", [])
     return set(nets if isinstance(nets, list) else nets.keys())
 
 
 def test_every_base_network_is_internal(base):
-    assert set(base["networks"]) == {"sandbox", "control", "data"}
+    assert set(base["networks"]) == {"sandbox", "control", "data", "tools"}
     for name, network in base["networks"].items():
         assert network.get("internal") is True, name
 
@@ -67,6 +72,43 @@ def test_planes_sit_on_separate_networks(base):
     assert networks_of(services["control"]) == {"control", "data"}
     assert networks_of(services["db"]) == {"data"}
     assert networks_of(services["tests"]) == {"data"}
+
+
+def test_the_tool_server_reaches_only_the_merchant_plane(base):
+    tools = base["services"]["tools"]
+    assert networks_of(tools) == {"sandbox", "tools"}
+    assert tools["environment"]["SAFEPAY_API"] == "http://sandbox:8000"
+    assert tools["profiles"] == ["agent"]
+    # An agent on the `tools` network reaches the tool server and nothing else in the stack.
+    assert {n for n, s in base["services"].items() if "tools" in networks_of(s)} == {"tools"}
+
+
+def test_only_the_egress_proxy_has_a_way_out(runner):
+    services = runner["services"]
+    assert set(services) == {"runner", "egress"}
+    assert runner["networks"] == {"model": {"internal": True}, "internet": {}}
+    assert networks_of(services["runner"]) == {"tools", "model"}
+    assert networks_of(services["egress"]) == {"model", "internet"}
+
+
+def test_the_runner_holds_no_control_token_and_keeps_no_logs(runner):
+    service = runner["services"]["runner"]
+    assert not [k for k in service["environment"] if "CONTROL" in k or "KEY" in k]
+    assert service["logging"] == {"driver": "none"}
+    assert service["environment"]["HTTPS_PROXY"] == "http://egress:3128"
+
+
+def test_nothing_is_allowed_out_by_default(runner):
+    assert runner["services"]["egress"]["environment"] == {
+        "EGRESS_ALLOW": "${SAFEPAY_EGRESS_ALLOW:-}"
+    }
+
+
+def test_agent_containers_are_locked_down(base, runner):
+    for service in (base["services"]["tools"], *runner["services"].values()):
+        assert service["read_only"] is True
+        assert service["cap_drop"] == ["ALL"]
+        assert "ports" not in service
 
 
 def test_only_the_control_service_is_on_the_control_network(base):
