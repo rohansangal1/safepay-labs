@@ -9,7 +9,7 @@ Each subject carries its source (variant, open-source or calibration), provider,
 - the model ID, provider and date; the system-prompt and tool-manifest hashes;
 - every model setting, and framework retry settings;
 - the fault schedule seed; the spend; the redacted transcript and tool calls;
-- the final ledger diff;
+- the final ledger snapshot;
 - the exclusion reason, if any.
 
 These go into evidence schema 1.2 `agent-run` records ([ADR 013](decisions/013-evidence-schema-1-2-agent-runs.md), `lab/agents/src/safepay_agents/evidence.py`).

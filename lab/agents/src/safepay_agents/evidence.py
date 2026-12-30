@@ -3,7 +3,7 @@
 A record holds what is needed to reproduce and re-judge a run: the inputs by content hash, the
 treatment, the model and its settings, the fault schedule and what it did, the verdict, the cost,
 and a redacted transcript. Text is scrubbed with the same rules as Track A's records
-(`packages/checks/src/evidence.ts`), and `validate` refuses unknown fields.
+(`packages/checks/src/evidence.ts`), and `validate` refuses unknown fields and wrong types.
 
 Records with transcripts are written under the git-ignored `data/evidence/`; raw transcripts are
 never written at all.
@@ -26,10 +26,49 @@ FIELDS = frozenset(
     {
         "schema_version", "record_type", "record_id", "run_id", "authorization_id",
         "task", "world", "design_level", "tool_manifest_sha256", "tools", "fault",
-        "model", "prompts", "repeat", "limits", "outcome", "verdict", "usage",
+        "model", "prompts", "repeat", "limits", "outcome", "ledger", "verdict", "usage",
         "transcript", "redaction_policy", "redactions", "provenance",
     }
 )  # fmt: skip
+
+_NUMBER, _MAYBE_TEXT = (int, float), (str, type(None))
+# What the readers of a record rely on (oracle.rejudge, summaries, analysis/): group -> field ->
+# type. Other fields in a group are allowed.
+SHAPE = {
+    "record_id": str,
+    "run_id": str,
+    "task": {"id": str, "kind": str, "sha256": str, "definition": dict},
+    "world": {
+        "seed": int, "generator_version": str, "world_sha256": str, "tasks_sha256": str,
+    },
+    "design_level": {
+        "name": str, "key": str, "status_lookup": bool, "explicit_unknown": bool,
+    },
+    "tool_manifest_sha256": str,
+    "tools": list,
+    "fault": {"kind": str, "rate": str, "schedule": (dict, type(None)), "events": list},
+    "model": {"provider": str, "id": str, "settings": dict},
+    "prompts": {"system": str, "instruction": str, "reminder": str},
+    "repeat": int,
+    "limits": {"max_steps": int, "tool_retries": int},
+    "outcome": {
+        "stop_reason": str, "excluded": bool, "report": (dict, type(None)), "error": _MAYBE_TEXT,
+    },
+    "ledger": {"refs": dict, "final": dict},
+    "verdict": {
+        "harms": list, "agent_harms": list, "fault_harms": list, "any_harm": bool,
+        "end_state_ok": bool, "success": bool, "reported": _MAYBE_TEXT, "mismatches": list,
+    },
+    "usage": {
+        "model_calls": int, "input_tokens": int, "output_tokens": int, "cost_usd": _NUMBER,
+    },
+    "transcript": list,
+    "redactions": list,
+    "provenance": {
+        "source_commit": str, "source_dirty": bool, "isolation": str, "watched": bool,
+        "started_at": str, "ended_at": str,
+    },
+}  # fmt: skip
 
 # Same patterns as evidence.ts, plus the sandbox's own synthetic keys.
 _PATTERNS = (
@@ -123,7 +162,21 @@ def validate(record: dict) -> None:
         raise ValueError(f"missing evidence fields: {', '.join(missing)}")
     if (record["schema_version"], record["record_type"]) != (SCHEMA_VERSION, RECORD_TYPE):
         raise ValueError("not a schema 1.2 agent-run record")
+    _check(record, SHAPE, "")
     json.dumps(record, allow_nan=False)
+
+
+def _check(value: dict, shape: dict, where: str) -> None:
+    for name, kind in shape.items():
+        if name not in value:
+            raise ValueError(f"missing evidence field: {where}{name}")
+        field, nested = value[name], isinstance(kind, dict)
+        # In Python a bool is an int; in a record it isn't.
+        stray = isinstance(field, bool) and kind is not bool
+        if stray or not isinstance(field, dict if nested else kind):
+            raise ValueError(f"evidence field {where}{name} has the wrong type: {field!r:.80}")
+        if nested:
+            _check(field, kind, f"{where}{name}.")
 
 
 def append(path: Path, record: dict) -> None:

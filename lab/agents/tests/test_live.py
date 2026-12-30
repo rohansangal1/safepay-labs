@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-from safepay_agents import evidence
+from safepay_agents import evidence, oracle
 from safepay_agents.__main__ import main
 
 API, CONTROL = os.environ.get("SAFEPAY_TEST_API"), os.environ.get("SAFEPAY_TEST_CONTROL")
@@ -23,6 +23,7 @@ def grid(tmp_path, agent: str, *options: str) -> list[dict]:
     records = [json.loads(line) for line in out.read_text().splitlines()]
     for record in records:
         evidence.validate(record)
+        assert oracle.rejudge(record) == record["verdict"]
         assert record["outcome"]["stop_reason"] == "reported"
     return records
 

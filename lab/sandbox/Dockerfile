@@ -25,7 +25,7 @@ RUN cd sandbox && uv sync --locked
 
 COPY sandbox/ sandbox/
 # The compose files, so the image's tests can check the network topology (tests/test_compose.py).
-COPY docker/compose.yml docker/compose.inspect.yml docker/
+COPY docker/compose.yml docker/compose.inspect.yml docker/compose.runner.yml docker/
 WORKDIR /lab/sandbox
 RUN SANDBOX_DATABASE_URL=postgres://x@127.0.0.1/x python manage.py collectstatic --noinput -v 0 \
     && useradd --system --no-create-home sandbox

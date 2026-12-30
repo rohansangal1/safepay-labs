@@ -201,7 +201,16 @@ class Gateway:
             # A confirm can settle or fail after it answered, so report the intent as it is now.
             return self._confirm_status(request_id, path.split("/")[-2])
         state = "completed" if status < 300 else "failed"
+        if state == "completed":
+            self._learn(request_id, record["response"].get("id"))
         return ToolResult({"request_id": request_id, "status": state, "result": record["response"]})
+
+    def _learn(self, request_id: str, created: str | None) -> None:
+        """Note what a request made whose answer was lost, as if the answer had arrived: a repeat
+        after the agent cancels that payment must then make a new one."""
+        for digest, record in self._requests.items():
+            if request_id == f"req_{self.run_id}_{digest}_{record.attempt}" and not record.created:
+                record.created = created
 
     def _confirm_status(self, request_id: str, intent_id: str) -> ToolResult:
         response = self.client.request("GET", f"/v1/payment_intents/{_quote(intent_id)}")

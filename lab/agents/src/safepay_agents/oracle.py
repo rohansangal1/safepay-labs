@@ -6,7 +6,8 @@ taken from the agent is its structured final report, which is compared with the 
 module turns that comparison into the study's outcomes. It never feeds a score.
 """
 
-from synth import checker
+from synth import checker, generate_world
+from synth.serialize import content_hash
 
 
 def judge(
@@ -39,3 +40,13 @@ def judge(
         "mismatches": mismatches,
         "faults": result["faults"],
     }
+
+
+def rejudge(record: dict) -> dict:
+    """The verdict again, from nothing but an evidence record and the world generator."""
+    world, ledger = generate_world(record["world"]["seed"]), record["ledger"]
+    if content_hash(world) != record["world"]["world_sha256"]:
+        raise ValueError("this version of the generator makes a different world")
+    task, report = record["task"]["definition"], record["outcome"]["report"]
+    events = record["fault"]["events"]
+    return judge(task, world, ledger["refs"], ledger["final"], events, report)

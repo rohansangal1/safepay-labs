@@ -11,5 +11,6 @@ subjects
 docker
 !docker/compose.yml
 !docker/compose.inspect.yml
+!docker/compose.runner.yml
 *.ts
 package.json
