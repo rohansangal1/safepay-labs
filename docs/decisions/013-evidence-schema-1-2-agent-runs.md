@@ -28,6 +28,7 @@ Evidence schema 1.1 ([ADR 009](009-evidence-schema-v1.md), [ADR 010](010-evidenc
 - **Records stay under the git-ignored `data/evidence/`.** Publishing any of them follows [ADR 006](006-public-site-and-publishing.md).
 
 ## Consequences
-- The portal doesn't read agent-run records yet. The Python loaders are `analysis/piaslab/agent_runs.py`.
+- The portal doesn't read agent-run records yet. The Python loaders are `analysis/piaslab/agent_runs.py` (PR #38).
+- **The three sessions of 2026-12-25 are incomplete.** They were recorded before `ledger` and `task.definition` were part of the record, so their verdicts can't be checked again from the record alone. They are trials and don't count towards results.
 - Excluding provider refusals keeps refusals by the provider's filter apart from an agent's own decision not to pay. If refusals differ between conditions, exclusion could bias the comparison, so the exclusion rate must be reported per cell.
 - Pattern redaction misses a secret in an unknown format. The runner gives the agent no secrets, and the data is synthetic, so this is a second line of defense.

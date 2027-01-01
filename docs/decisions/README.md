@@ -17,3 +17,4 @@ Short records of decisions that shape the project. Add a new numbered file when 
 | [011](011-agent-operators-django-sandbox-synthetic-data.md) | Second track: LLM agents operating payment tools, in a Django sandbox with synthetic data | Accepted |
 | [012](012-tool-server-design-levels.md) | What the four tool-server design levels change | Accepted |
 | [013](013-evidence-schema-1-2-agent-runs.md) | Evidence schema 1.2: agent runs | Accepted |
+| [014](014-faults-and-amounts-must-show-the-harm.md) | Faults and amounts must leave room for the harm they test | Proposed |

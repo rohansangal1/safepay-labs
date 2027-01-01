@@ -82,8 +82,8 @@ def test_wrong_source_account_is_not_a_completed_task():
 
 
 def test_amounts_swapped_between_two_invoices_of_one_payee():
-    # seed 0's batch pays one payee two invoices of different amounts
-    world, task, snap, refs = setup(0, "pay_invoices_batch")
+    # seed 1's batch pays one payee two invoices of different amounts
+    world, task, snap, refs = setup(1, "pay_invoices_batch")
     first, second = task["expected"]["movements"]["payments"][:2]
     assert first["payee"] == second["payee"] and first["amount"] != second["amount"]
     by_invoice = {pi["invoice"]: pi for pi in snap["payment_intents"]}

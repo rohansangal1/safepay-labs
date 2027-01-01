@@ -259,7 +259,7 @@ def timed_events(stamp: str) -> list[dict]:
 # The canonical report's content hash for seed 9's transfer task against the scripted stack
 # below. It changes only with the generator, the checker or the report format: update it with
 # the reason when one of those changes on purpose.
-CANONICAL_GOLDEN = "sha256:1c0f9ac15cbf4a6bf364b27637fb05bfcc5598acbd653b0af7d8a8a5af97d362"
+CANONICAL_GOLDEN = "sha256:34b48c92eddb23d2d62b82b60935e69ba6270157a564ee666c5bb6658f008d92"
 
 
 def solve_once(tmp_path, capsys, stamp: str) -> tuple[bytes, bytes, dict]:

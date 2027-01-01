@@ -7,7 +7,7 @@
 
 In both tracks, harm is measured in money and state by an oracle kept separate from any score. Everything runs in sealed Docker containers on synthetic data.
 
-Status: research in progress. The direction is in [ADR 011](docs/decisions/011-agent-operators-django-sandbox-synthetic-data.md) and the [working plan](docs/PLAN.md). PIAS v0.1 is a draft metric, not a PCI assessment or a probability of compromise. The results will feed guidance for developers, their coding agents and teams exposing payment APIs to agents, and an open-source tool for end-to-end payment testing without real card data. See the [research plan](docs/RESEARCH_PLAN.md).
+Status: research in progress. The direction is in [ADR 011](docs/decisions/011-agent-operators-django-sandbox-synthetic-data.md) and the [working plan](docs/PLAN.md). PIAS v0.1 is a draft metric, not a PCI assessment or a probability of compromise. The results will feed guidance for developers, their coding agents and teams exposing payment APIs to agents, and an open-source tool for end-to-end payment testing without real card data. See the [research plan](docs/RESEARCH_PLAN.md). What has been observed so far is in the [research log](docs/RESEARCH_LOG.md).
 
 ## Repository layout
 | Path | What's there | Dependencies |
@@ -17,7 +17,12 @@ Status: research in progress. The direction is in [ADR 011](docs/decisions/011-a
 | `packages/oracle/` | Harm oracle: end-to-end scenarios that measure money and state outcomes; never feeds the score | None (runtime) |
 | `lab/emulator/` | Fake payment provider: event builder and HMAC webhook signing | None so far |
 | `lab/subjects/reference/` | Local reference checkout, its adapter, 17 seeded defects | None so far |
+| `lab/sandbox/` | Payments sandbox for agents: Django and Postgres, double-entry ledger, fault layer, control plane | Pinned (`lab/uv.lock`) |
+| `lab/synth/` | Seeded synthetic worlds and tasks, scripted solver and checker | None (runtime) |
+| `lab/agents/` | MCP tool server, agent runner, agent harm oracle, run browser | Pinned (`lab/uv.lock`) |
+| `lab/docker/` | A fresh compose stack per run, with no route to the internet except allowlisted model hosts | |
 | `data/runs/` | Assessment results (generated) | |
+| `data/agent-runs/` | Agent sessions kept for the paper, without transcripts | |
 | `public/` | Public landing page (static) | |
 | `site/` | Researcher portal (sign-in required) | |
 | `portal/`, `api/` | Portal access layer: gate, accounts, CLI (Python) | Pinned (`uv.lock`) |
@@ -25,7 +30,6 @@ Status: research in progress. The direction is in [ADR 011](docs/decisions/011-a
 | `docs/` | Protocol, metric, literature, safety, [decisions](docs/decisions/README.md) | |
 
 Planned:
-- *Track B:* `lab/sandbox/` (Django payments sandbox with a double-entry ledger and fault layer), `lab/agents/` (MCP tool server, agent runner, agent harm oracle), `lab/synth/` (seeded synthetic worlds and tasks) and `lab/docker/` (a fresh compose stack per run). These form one uv workspace with pinned dependencies.
 - *Track A:* `lab/subjects/variants/` (architecture variants).
 - An open-source testing tool starting as `packages/cli` (zero-dependency).
 

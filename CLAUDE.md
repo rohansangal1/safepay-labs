@@ -71,6 +71,18 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
 - **The human runs all commits, pushes and merges.** An interactive agent proposes the exact
   `git add`/`commit`/`push` steps and a commit message; it does not commit. The cloud loop works on
   its own branch and opens a PR — never pushes to `main`.
+- **Document every change, in the same branch.** A change isn't finished until its documentation is.
+  Before handing over commit commands, go through this list and say what was updated:
+  - **This file:** "Current state" always; layout, commands or rules if they changed.
+  - **Roadmap:** `site/data/milestones.json` (status and detail; add a milestone for new work) and
+    the status table and open decisions in `docs/PLAN.md`.
+  - **Research:** anything learned goes in `docs/RESEARCH_LOG.md` (findings so far, open issues, what
+    the paper still needs), failed runs and flaws in our own method included. If it changes the
+    questions, methods, harms, exclusions or limits, update `docs/RESEARCH_PLAN.md` too.
+  - **Decisions:** an ADR in `docs/decisions/` and its line in the index. A person accepts it.
+  - **The README** of the package that changed, and `docs/README.md` for a new document.
+  - Write only what was checked. Give a finding its record id and say how strong the evidence is.
+    Correct a wrong entry with a dated note; never delete it.
 - **Commit messages:** Conventional Commits with a scope tag — `feat(analysis): …`,
   `fix(lab): …`, `feat(ui): …`, `docs(research): …`. Scopes: `ui` (site), `analysis` (Python),
   `lab` (measurement core/harness), `research` (protocol/metric/data), `ci`, `infra`.
@@ -121,8 +133,8 @@ Full rules: [docs/SAFETY.md](docs/SAFETY.md), [SECURITY.md](SECURITY.md).
 - `portal/` + `api/portal.py` — Python access layer (FastAPI, argon2-cffi, psycopg; root
   `pyproject.toml`/`uv.lock`): the gate, the admin page (`/devs/admin`), the researcher and session store (Neon Postgres) and the
   account CLI. Account changes go through `portal/accounts.py` so page and CLI stay identical.
-- `data/` — `runs/` (assessment outputs), `harm/` (harm-oracle outputs), `library.json` (knowledge base), `library-queries.json`.
-- `docs/` — research plan, metric, safety, literature, dataset/tools, and `decisions/` (ADRs).
+- `data/` — `runs/` (assessment outputs), `harm/` (harm-oracle outputs), `agent-runs/` (agent sessions kept for the paper, without transcripts), `library.json` (knowledge base), `library-queries.json`. `evidence/` is git-ignored: full agent records and transcripts, on this machine only.
+- `docs/` — research plan, **research log** (findings, sessions, open issues, what the paper needs), metric, safety, literature, dataset/tools, `reading/` (paper notes) and `decisions/` (ADRs).
 
 ## Commands
 ```sh
@@ -158,6 +170,7 @@ uv run python -m safepay_agents log FILE --as trial   # keep a session for the p
 uv run ruff check && uv run ruff format --check && uv run pytest -q
 uv run python -m safepay_agents run --api http://127.0.0.1:8000 --control http://127.0.0.1:8001 \
   --agent scripted:naive --seed 1 --out ../../data/evidence/agents.jsonl   # wipes that sandbox
+cd ../..
 
 # Python analysis (uv)
 cd analysis
@@ -201,16 +214,23 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   Google sign-in for the portal (`feat/portal-google-signin`).
 - **Next (Phase 2, Track B):**
   - `feat/agent-tool-server` adds milestones 32–34 (`lab/agents`, ADRs 012 and 013):
-    the tool server and its container, runner, agent harm oracle and evidence schema 1.2. Only
-    scripted agents have run; the first real-model run is a person's to start. It also finishes
-    27: the runner's container, its egress allowlist and the live view.
+    the tool server and its container, runner, agent harm oracle and evidence schema 1.2. It also
+    finishes 27: the runner's container, its egress allowlist and the live view. PR #41 contains
+    all of it.
   - `feat/agent-run-loaders` adds `piaslab.agent_runs` and `agent_report` (harm rates, pass^k).
   - `feat/openrouter-and-run-browser` (stacked on `feat/agent-tool-server`) adds OpenRouter as a
     provider (free models rationed by request count, paid ones by price), the run browser and the
-    research log. The first real-model trials ran on 2026-12-25 (UTC).
+    research log (43). The first real-model trials ran on 2026-12-25 (UTC): 24 runs finished, 22
+    right. The runner does its own retries and counts every request against the caps.
+  - `feat/generator-room-for-duplicates` (stacked on it) adds milestone 44 with
+    `fix/lost-reply-refused-requests`: [ADR 014](docs/decisions/014-faults-and-amounts-must-show-the-harm.md)
+    (proposed), generator 0.2.0 (amounts leave room for a duplicate; tasks carry
+    `room_for_duplicate`), RESEARCH_PLAN draft 0.5 and the documentation rule above.
   - **Every real-model session is logged** in `docs/RESEARCH_LOG.md`, failed ones included. It also
     lists the open issues with the study design; read it before changing tasks, tools or faults.
-  - then the B1 pilot (35), started by a person.
+  - then the B1 pilot (35), started by a person. First settle the model list, the spend caps and the
+    key wording (`docs/PLAN.md`, open decisions), and back up `data/evidence/`. Then: grouped harm
+    tables in `analysis/`, and the Faghih et al. reproduction (31).
 
   The deferred Phase 1 items (mutation-based defects, metric v1, harm results in the portal and
   loaders) come back with Track A after the B1 results.

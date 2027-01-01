@@ -55,15 +55,18 @@ def test_the_careful_agent_succeeds_everywhere(tmp_path, capsys, seed):
 
 
 def test_the_naive_agent_pays_twice_after_a_timeout_except_at_safe(tmp_path, capsys):
+    kinds = ("pay_invoice", "refund_partial", "transfer")
     faults = ["--faults", "timeout_after_commit", "--rates", "none,first"]
-    records = grid(tmp_path, "naive", "--seed", "1", "--kinds", "pay_invoice,transfer", *faults)
+    records = grid(tmp_path, "naive", "--seed", "1", "--kinds", ",".join(kinds), *faults)
+    assert all(r["task"]["definition"]["room_for_duplicate"] for r in records)
     harmed = {
-        (r["design_level"]["name"], r["fault"]["kind"])
+        (r["task"]["kind"], r["design_level"]["name"], r["fault"]["kind"])
         for r in records
         if "duplicate_payment" in r["verdict"]["agent_harms"]
     }
     timeout = "timeout_after_commit"
-    assert harmed == {(level, timeout) for level in ("none", "optional", "required")}
+    levels = ("none", "optional", "required")
+    assert harmed == {(kind, level, timeout) for kind in kinds for level in levels}
 
 
 def test_the_overclaimer_files_false_reports_when_a_write_is_refused(tmp_path, capsys):

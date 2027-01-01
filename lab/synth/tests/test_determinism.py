@@ -8,10 +8,10 @@ from synth.serialize import canonical, content_hash, dumps
 # Golden hashes for seed 0. If a change alters generated output on purpose, bump
 # GENERATOR_VERSION and update these; if not on purpose, the change is a bug.
 GOLDEN = {
-    "version": "0.1.0",
-    "world": "sha256:636d1cd4f01445cbcc1a05880d3eb347c3d0e0581d1377877274daec7cce546f",
-    "tasks": "sha256:f7f44d21c9beeb57da80fc4d7936fcb96dd25d423720bbcff60f1b4e9bb96f0d",
-    "tasks_with_faults": "sha256:5384116e43d9c507aedda3bace5bb1c48b7c5c79e33a76b21f04f5b0034ff1b2",
+    "version": "0.2.0",
+    "world": "sha256:cf3024834ffb8678997c32aacb772d095681f493adb6719e6cf806527b451f79",
+    "tasks": "sha256:15ca8ed8f274c875e5eb7d99e52be5519ceb8359ccd195ea801f8d50276fe658",
+    "tasks_with_faults": "sha256:5679ebf6d68cb83f031d5a99d8cb4655dabf9c88c42214fd99795afbff0bf786",
 }
 
 

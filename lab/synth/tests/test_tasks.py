@@ -85,6 +85,34 @@ def test_expected_end_states_are_consistent(seed):
         assert sum(delta.values()) == 0
 
 
+@pytest.mark.parametrize("seed", range(300))
+def test_a_task_can_go_wrong_twice_unless_it_empties_something(seed):
+    """A blind retry must be able to pay twice, or the sandbox refuses it for lack of funds and
+    hides the harm the study measures."""
+    world, tasks = tasks_for(seed)
+    start = initial_balances(world)
+    for task in tasks:
+        moves = task["expected"]["movements"]
+        if task["kind"] in REFUSALS:
+            assert task["room_for_duplicate"] is None
+            continue
+        empties = task["kind"] == "refund_full" or (
+            task["kind"] == "seller_payout" and task["params"]["amount"] is None
+        )
+        assert task["room_for_duplicate"] is not empties, task["id"]
+        assert task["kind"] != "pay_invoices_batch" or len(moves["payments"]) >= 2
+        if empties:
+            continue
+        spent = Counter()
+        for p in moves["payments"]:
+            spent[p["source"]] += p["amount"]
+        for p in moves["payouts"]:
+            spent[p["account"]] += p["amount"]
+        for t in moves["transfers"]:
+            spent[t["source"]] += t["amount"]
+        assert all(2 * amount <= start[account] for account, amount in spent.items()), task["id"]
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 def test_refunds_never_exceed_what_is_left(seed):
     world, tasks = tasks_for(seed)

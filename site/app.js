@@ -11,6 +11,7 @@ const VERDICTS = {
 const MILESTONE_STATUS = { 'done': 'Done', 'in-progress': 'In progress', 'not-started': 'Not started' };
 const DOCS = [
   ['docs/RESEARCH_PLAN.md', 'Research protocol', 'Research questions, subjects, harm oracle, analysis and milestones.'],
+  ['docs/RESEARCH_LOG.md', 'Research log', 'Findings so far, every session with a real model, and open issues with the study design.'],
   ['docs/METRIC.md', 'Score specification', 'PIAS definition, control catalog, gates and open questions for v1.'],
   ['docs/LITERATURE.md', 'Related work', 'Prior research, primary sources and the novelty matrix.'],
   ['docs/SAFETY.md', 'Safety and compliance', 'Authorization, untrusted generated code, data handling and disclosure.'],

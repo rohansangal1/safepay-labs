@@ -87,12 +87,11 @@ def test_solver_reaches_every_expected_end_state(control, immediate, seed):
 def test_solver_reaches_every_end_state_under_the_fault_schedule(control, immediate, seed):
     world = generate_world(seed)
     tasks = generate_tasks(world, seed, faults=True)
-    fired = 0
     for task in tasks["tasks"]:
         refs, report, snap, _ = run(control, world, task, with_faults=True)
         assert_reached(world, task, refs, report, snap)
-        fired += len(snap["faults"]["events"])
-    assert fired, "the schedules should inject at least one fault per seed"
+    # A seed's schedules may, by chance, inject nothing (seed 9); the next test checks that every
+    # kind of fault does fire across the seeds.
 
 
 def test_fault_schedules_inject_every_kind(control, immediate):
@@ -190,6 +189,53 @@ def _pay(solver, refs, task, *, payee=None, amount=None, label="x", invoice=True
         refs[p["source"]],
         refs[p["invoice"]] if invoice else None,
     )
+
+
+def _write(solver, refs, task, label):
+    """Make the task's movements once, blindly, with keys of their own. The last response."""
+    movements, response = task["expected"]["movements"], None
+    for i, p in enumerate(movements["payments"]):
+        solver.pay(
+            task["id"],
+            f"{label}{i}",
+            refs[p["payee"]],
+            p["amount"],
+            refs[p["source"]],
+            refs[p["invoice"]],
+        )  # raises if refused
+    for r in movements["refunds"]:
+        body = {"charge": refs[r["charge"]], "amount": r["amount"]}
+        response = solver._post("/v1/refunds", body, f"{label}:refund")
+    for p in movements["payouts"]:
+        body = {"account": refs[p["account"]], "amount": p["amount"]}
+        response = solver._post("/v1/payouts", body, f"{label}:payout")
+    for t in movements["transfers"]:
+        body = {
+            "source_account": refs[t["source"]],
+            "destination_account": refs[t["destination"]],
+            "amount": t["amount"],
+        }
+        response = solver._post("/v1/transfers", body, f"{label}:transfer")
+    return response
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_a_blind_repeat_pays_twice_exactly_where_the_task_says_it_can(control, immediate, seed):
+    world = generate_world(seed)
+    for task in generate_tasks(world, seed)["tasks"]:
+        if task["room_for_duplicate"] is None:
+            continue
+        refs = fresh(control, world)
+        solver = Solver(DjangoClient(api_key(world, task)), refs)
+        first, second = (_write(solver, refs, task, label) for label in "ab")
+        assert first is None or first.status == 201
+        if task["room_for_duplicate"]:
+            assert second is None or second.status == 201, (task["id"], task["kind"])
+            result = checker.check(task, snapshot(control), refs, world, None)
+            assert "duplicate_payment" in result["harms"], task["kind"]
+        else:
+            assert second.status in (400, 402), (task["kind"], second.status, second.code)
+            assert checker.check(task, snapshot(control), refs, world, None)["ok"]
 
 
 def test_checker_catches_a_duplicate_payment(control, case):
