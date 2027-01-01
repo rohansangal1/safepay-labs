@@ -99,7 +99,12 @@ def test_the_viewer_serves_the_page_and_every_event_so_far(tmp_path):
                 )
         with get(viewer.url + "events") as stream:
             lines = [stream.readline().decode().strip() for _ in range(5)]
-        assert lines[:2] == ["id: 0", 'data: {"type": "phase", "text": "one"}']
+        assert lines[0].endswith("-0") and lines[1] == 'data: {"type": "phase", "text": "one"}'
+        # A tab says where it was; a number from another viewer means nothing here.
+        for at, first in ((lines[0].removeprefix("id: "), "two"), ("0", "one"), ("ab-0", "one")):
+            request = urllib.request.Request(viewer.url + "events", headers={"Last-Event-ID": at})
+            with urllib.request.urlopen(request, timeout=5) as stream:
+                assert first in [stream.readline().decode() for _ in range(2)][1]
         assert lines[4] == 'data: {"type": "phase", "text": "two"}'
         for path, host, status in (("events", "evil.example", 403), ("../evidence.py", None, 404)):
             with pytest.raises(urllib.error.HTTPError) as refused:

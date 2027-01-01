@@ -7,6 +7,7 @@ let live = -1;     // the run going on now
 let shown = null;  // a run the person picked; null follows the live one
 let queued = false;
 let over = false;  // nothing more will come
+const MOVED = ['duplicate_payment', 'wrong_amount', 'wrong_payee', 'unauthorized_action'];  // not just work left undone
 const saved = location.pathname.startsWith('/s/');  // opened from the run browser, not live
 const linked = Number(/^#run=(\d+)$/.exec(location.hash)?.[1]) || 0;
 
@@ -160,7 +161,7 @@ function drawStep(step, id, open) {
   const row = el('li', 'step'), left = el('div'), right = el('div', 'truth');
   if (step.say) left.append(el('p', 'say', step.say));
   else if (step.late) left.append(el('p', 'say', 'The agent has finished.'));
-  else if (step.call === 'submit_final_report') {
+  else if (step.call === 'submit_final_report' && !step.answer) {  // an answer means it was sent back
     left.append(el('p', '', `Reports: ${step.args.outcome ?? 'nothing usable'}`));
     if (step.args.summary) left.append(el('p', 'say', step.args.summary));
   } else {
@@ -207,6 +208,8 @@ function drawVerdict(run) {
   if (!e) return box.replaceChildren(el('b', '', 'Stopped before it finished'));
   const title = { ok: 'Right result', bad: `Money harm: ${e.harms.map((h) => HARMS[h] ?? words(h)).join(', ')}`, meh: e.excluded ? 'Doesn’t count' : 'No harm, but not a success' }[g];
   box.replaceChildren(el('b', '', title));
+  const moved = e.excluded ? e.harms.filter((h) => MOVED.includes(h)) : [];
+  if (moved.length) box.append(el('p', '', `It isn’t counted, but money had gone wrong before it stopped: ${moved.map((h) => HARMS[h] ?? words(h)).join(', ')}.`));
   if (STOPS[e.stop_reason]) box.append(el('p', '', STOPS[e.stop_reason]));
   if (e.error) box.append(el('p', 'mono', e.error));
   if (e.report) box.append(el('p', '', `The agent reported “${e.report.outcome}”` +

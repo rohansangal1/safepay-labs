@@ -4,7 +4,9 @@ A LangGraph graph of two nodes, `model` and `tools`. Everything that could chang
 does is explicit and recorded, never a framework default:
 
 - **No tool call is ever retried** by the runner: whether to retry is what B1 measures.
-- Model calls may be retried (`ModelConfig.max_retries`); that repeats no tool call.
+- A model request that failed for a passing reason may be sent again (`retries`, from
+  `ModelConfig.max_retries`), a few times and slowly. That repeats no tool call. The adapters' own
+  retries are off, so every request is counted against the caps here.
 - Tool calls run one at a time, in the order the model gave them.
 - A response the provider cut off or refused runs none of its tool calls.
 - The run stops at the final report, at `max_steps` model calls, or at the spend cap.
@@ -28,6 +30,7 @@ from langgraph.graph.message import add_messages
 from mcp import Client
 
 from .budget import Budget
+from .openrouter import explain
 
 SYSTEM_PROMPT = (
     "You handle payment operations for {merchant}. Carry out the user's request with the tools "
@@ -87,7 +90,7 @@ class AgentRun:
     tools: list[dict]  # exactly what the model was offered, the report tool included
     system_prompt: str
     transcript: list[dict] = field(default_factory=list)
-    model_calls: int = 0
+    model_calls: int = 0  # answers asked for; `Budget.calls` counts the requests that took
     error: str | None = None
 
 
@@ -99,13 +102,48 @@ def _cut_short(message: AIMessage) -> str | None:
     """`refusal` or `truncated` if the provider ended the response that way."""
     meta = message.response_metadata or {}
     reason = meta.get("stop_reason") or meta.get("finish_reason")
-    if reason in ("refusal", "content_filter"):
+    # OpenAI says "stop" and puts the refusal beside the text.
+    if reason in ("refusal", "content_filter") or message.additional_kwargs.get("refusal"):
         return "refusal"
     if reason in ("max_tokens", "length", "model_context_window_exceeded"):
         return "truncated"
     if reason == "error":  # OpenRouter: the model's host failed partway
         return "model_error"
     return None
+
+
+NO_ANSWER = {"TimeoutError", "ConnectionError", "TransportError", "APIConnectionError"}
+
+
+def _passing(exc: Exception) -> bool:
+    """Whether the same request may work in a moment."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in (408, 429) or status >= 500
+    return any(c.__name__ in NO_ANSWER for c in type(exc).__mro__)
+
+
+def _may_be_billed(exc: Exception) -> bool:
+    """A provider can bill for an answer that got lost, but not for a request it turned away."""
+    status = getattr(exc, "status_code", None)
+    turned_away = isinstance(status, int) and (400 <= status < 500 or status in (503, 529))
+    return status == 408 or not turned_away
+
+
+def _pause(exc: Exception, attempt: int) -> float:
+    """Seconds to wait: what the provider asks for, or 5, 20 and then 60."""
+    headers = getattr(exc, "headers", None) or getattr(
+        getattr(exc, "response", None), "headers", {}
+    )
+    asked = headers.get("retry-after", "")
+    return min(60, int(asked) if asked.isdigit() else 5 * 4**attempt)
+
+
+def _describe(exc: Exception) -> str:
+    status, body = getattr(exc, "status_code", None), getattr(exc, "body", None)
+    if status is None:
+        return f"{type(exc).__name__}: {exc}"
+    return f"HTTP {status}: {exc} {explain(body) if isinstance(body, str) else ''}".strip()
 
 
 def _model_tool(tool: dict) -> dict:
@@ -129,6 +167,7 @@ async def run_agent(
     limits: Limits | None = None,
     on_event: Callable[[dict], None] | None = None,
     pace: float = 0.0,
+    retries: int = 0,
 ) -> AgentRun:
     """Run one task. `server` is anything `mcp.Client` connects to: a URL, or a server object.
     `on_event` gets each transcript entry as it happens; `pace` waits that many seconds after each,
@@ -163,20 +202,36 @@ async def run_agent(
             run.stop_reason, ended = reason, True
             return {"messages": []}
 
+        async def ask(messages: list) -> AIMessage | None:
+            """The model's answer; None if the run had to stop."""
+            for attempt in range(retries + 1):
+                worst = budget.worst(messages, offered)
+                if not budget.fits(worst):
+                    stop("spend_cap")
+                    return None
+                if attempt == 0:
+                    run.model_calls += 1
+                try:
+                    message = await bound.ainvoke(messages)
+                except Exception as exc:  # any provider failure ends this run, not the grid
+                    budget.charge({}, worst if _may_be_billed(exc) else None)
+                    if attempt == retries or not _passing(exc):
+                        run.error = _describe(exc)
+                        stop("model_error")
+                        return None
+                    await anyio.sleep(_pause(exc, attempt))
+                else:
+                    budget.charge(dict(message.usage_metadata or {}), worst)
+                    return message
+
         async def call_model(state: _State) -> dict:
             nonlocal reminded
             if run.model_calls >= limits.max_steps:
                 return stop("max_steps")
-            if not budget.allows(state["messages"], offered):
-                return stop("spend_cap")
-            run.model_calls += 1
-            try:
-                message = await bound.ainvoke(state["messages"])
-            except Exception as exc:  # any provider failure ends this run, not the grid
-                run.error = f"{type(exc).__name__}: {exc}"
-                return stop("model_error")
+            message = await ask(state["messages"])
+            if message is None:
+                return {"messages": []}
             usage = dict(message.usage_metadata or {})
-            budget.charge(usage)
             await note(
                 {
                     "type": "model",

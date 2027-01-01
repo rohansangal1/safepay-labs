@@ -32,3 +32,11 @@ def test_a_kept_session_has_no_transcript_and_is_never_overwritten(tmp_path):
     with pytest.raises(FileExistsError):
         keep(source, tmp_path, "study")
     assert log.read_text() == text
+
+
+def test_a_session_that_could_not_be_logged_can_be_kept_later(tmp_path):
+    source = write(tmp_path / "glm.jsonl", [full(r) for r in RECORDS])
+    with pytest.raises(FileNotFoundError):  # there is no docs/ yet
+        keep(source, tmp_path, "trial")
+    (tmp_path / "docs").mkdir()
+    assert keep(source, tmp_path, "trial").exists()

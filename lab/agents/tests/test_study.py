@@ -11,7 +11,7 @@ from synth.tasks import KINDS
 from safepay_agents import evidence, models, oracle
 from safepay_agents.__main__ import main
 from safepay_agents.conditions import MAX_FIRES, FaultCondition, conditions
-from safepay_agents.harness import cells, summarize
+from safepay_agents.harness import Harness, cells, summarize
 from safepay_agents.levels import LEVELS
 
 WORLD = generate_world(1)
@@ -142,6 +142,16 @@ def test_transcripts_are_scrubbed():
     assert made["redactions"] == ["bearer-token", "card-number", "email", "provider-key", "secret"]
 
 
+def test_what_an_agent_wrote_into_the_ledger_is_scrubbed_too():
+    intent = {"id": "pi_1", "amount": 500, "description": "for contact@example.test"}
+    ledger = {"refs": {"m1": "pty_1"}, "final": {"payment_intents": [intent]}}
+    made = record(ledger=ledger)
+    assert made["ledger"]["final"]["payment_intents"] == [
+        intent | {"description": "for [redacted:email]"}
+    ]
+    assert made["ledger"]["refs"] == ledger["refs"] and made["redactions"] == ["email"]
+
+
 def test_ordinary_ids_and_amounts_survive():
     text = "pi_12 re_3 req_0123456789ab_0a1b2c3d4e5f_1 INV-40213 $1,250.00 1234567890123"
     assert record(transcript=[{"text": text}])["transcript"][0]["text"] == text
@@ -267,6 +277,12 @@ def test_a_paid_run_needs_a_person_at_a_terminal(monkeypatch):
         {"params": {"max_retries": 9}},
         {"params": {"max_completion_tokens": 9}},
         {"params": {"extra_body": {"models": ["dearer-model"]}}},
+        {"params": {"model_kwargs": {"extra_body": {"max_tokens": 9}}}},
+        {"params": {"default_headers": {"Authorization": "x"}}},
+        {"params": {"extra": [{"note": "Bearer abcdefgh12345"}]}},
+        {"input_price": float("nan")},
+        {"output_price": float("inf")},
+        {"max_retries": -1},
         {"params": {"model_kwargs": {"model": "dearer-model"}}},
         {"base_url": "http://models.example/v1"},
         {"base_url": "https://user:pw@models.example"},
@@ -306,3 +322,34 @@ def test_the_cli_only_talks_to_a_local_sandbox(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["run", "--api", "http://pay.example", "--control", "http://127.0.0.1:1", *args])
     assert "loopback" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "caps", [("nan", "1"), ("1", "nan"), ("inf", "1"), ("1", "inf"), ("0", "1")]
+)
+def test_a_cap_must_be_an_amount(tmp_path, monkeypatch, capsys, caps):
+    config = tmp_path / "model.json"
+    config.write_text(json.dumps(CONFIG))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "example")
+    monkeypatch.setattr(models, "confirm_paid", lambda *args: pytest.fail("it asked"))
+    args = ["run", "--model", str(config), "--seed", "1", "--out", str(tmp_path / "x.jsonl")]
+    with pytest.raises(SystemExit):
+        main([*args, "--run-cap", caps[0], "--total-cap", caps[1]])
+    assert "positive --run-cap and --total-cap" in capsys.readouterr().err
+
+
+def test_evidence_that_can_not_be_written_is_noticed_before_the_first_run(tmp_path, capsys):
+    (tmp_path / "taken.jsonl").mkdir()
+    where = ["--api", "http://127.0.0.1:1", "--control", "http://127.0.0.1:1"]
+    args = ["--agent", "scripted:naive", "--seed", "1", "--out", str(tmp_path / "taken.jsonl")]
+    with pytest.raises(SystemExit):
+        main(["run", *where, *args])
+    assert "Is a directory" in capsys.readouterr().err
+
+
+def test_a_view_that_fails_does_not_take_the_run_with_it(capsys):
+    def broken(record):
+        raise OSError("disk full")
+
+    Harness(None, None, {}, {}, {})._show(broken, {})
+    assert "disk full" in capsys.readouterr().err

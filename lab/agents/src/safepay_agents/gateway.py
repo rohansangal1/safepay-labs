@@ -52,6 +52,7 @@ class _Request:
 
     attempt: int = 1
     created: str | None = None  # the id of the object it is known to have created or changed
+    lost: bool = False  # an answer to this attempt was lost
 
 
 def _error(code: str, message: str, kind: str = "invalid_request_error", **extra) -> ToolResult:
@@ -142,10 +143,11 @@ class Gateway:
         digest = hashlib.sha256(canonical([spec.name, path, body])).hexdigest()[:12]
         record = self._requests.setdefault(digest, _Request())
         if spec.name == "create_payment_intent" and record.created and self._over(record.created):
-            record.attempt, record.created = record.attempt + 1, None
+            record.attempt, record.created, record.lost = record.attempt + 1, None, False
         request_id = f"req_{self.run_id}_{digest}_{record.attempt}"
         response = self.client.request("POST", path, body, request_id)
         if outcome_unknown(response):
+            record.lost = True
             if self.level.explicit_unknown:
                 return self._unknown(request_id)
             return (
@@ -155,9 +157,16 @@ class Gateway:
             )
         if response.status >= 400:
             if response.code != "conflict":  # a conflict was refused before the key was stored
-                record.attempt += 1
+                record.attempt, record.lost = record.attempt + 1, False
             return ToolResult(_object(response), True)
         result = _object(response)
+        if spec.name == "create_payment_intent" and record.lost and record.created is None:
+            # A replay of the lost answer, perhaps. The agent may have found that payment in a list
+            # and canceled it; then this call asks for a new one.
+            record.lost = False
+            if self._over(str(result.get("id"))):
+                record.attempt += 1
+                return self._write_once(spec, path, body)
         repeated = record.created is not None
         record.created = str(result.get("id"))
         note = {"deduplicated": True} if repeated else {}
@@ -190,14 +199,15 @@ class Gateway:
                 {
                     "request_id": request_id,
                     "status": "not_received",
-                    "message": "No such request was processed, so it had no effect.",
+                    "message": "No such request has been processed so far. If it was sent just "
+                    "now, it may still be under way. Repeating the exact same call is safe.",
                 }
             )
         if response.status != 200:
             return _bare_gateway_error(response.status)
         record = _object(response)
         path, status = record["path"], record["response_status"]
-        if path.endswith("/confirm"):
+        if path.endswith("/confirm") and not 400 <= status < 500:
             # A confirm can settle or fail after it answered, so report the intent as it is now.
             return self._confirm_status(request_id, path.split("/")[-2])
         state = "completed" if status < 300 else "failed"

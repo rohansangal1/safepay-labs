@@ -39,11 +39,14 @@ async def run_job(job: dict, server=SERVER, on_event: Callable[[dict], None] | N
         Limits(**job["limits"]),
         on_event,
         job.get("pace", 0.0),
+        job["agent"].get("model", {}).get("max_retries", 0),
     )
     usage = {
         "input_tokens": budget.input_tokens,
         "output_tokens": budget.output_tokens,
-        "calls": run.model_calls,
+        "calls": budget.calls,
+        "unmetered": budget.unmetered,
+        "cost_usd": budget.spent,
     }
     return {"run": asdict(run), "usage": usage}
 

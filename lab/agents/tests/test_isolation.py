@@ -9,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -16,7 +17,7 @@ import anyio
 import pytest
 import trustme
 
-from safepay_agents import egress, worker
+from safepay_agents import egress, models, worker
 from safepay_agents.budget import Budget
 from safepay_agents.execute import Containers, Job, RunnerError, stream
 from safepay_agents.gateway import Gateway
@@ -133,6 +134,8 @@ def provider(tmp_path, monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen["requests"].append((self.path, body))
+            if seen.get("busy"):
+                return self.send_error(503)
             reply = json.dumps(ANTHROPIC if self.path.endswith("/messages") else OPENAI).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -206,7 +209,13 @@ def test_the_model_adapters_work_through_the_proxy(provider, monkeypatch, name, 
     assert result["run"]["error"] is None
     assert result["run"]["stop_reason"] == "reported"
     assert result["run"]["report"] == REPORT
-    assert result["usage"] == {"input_tokens": 100, "output_tokens": 20, "calls": 1}
+    assert result["usage"] == {
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "calls": 1,
+        "unmetered": 0,
+        "cost_usd": pytest.approx(0.0002),
+    }
     [(seen_path, body)] = provider["requests"]
     assert seen_path == path
     assert provider["tunnels"] == 1  # it did not go around the proxy
@@ -218,6 +227,17 @@ def test_the_model_adapters_work_through_the_proxy(provider, monkeypatch, name, 
             "allow_fallbacks": False,
             "max_price": {"prompt": "1.0", "completion": "5.0"},
         }
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai", "openrouter"])
+def test_the_adapters_and_their_sdks_never_retry_by_themselves(provider, monkeypatch, name):
+    pytest.importorskip(f"langchain_{name}", reason="needs `uv sync --extra models`")
+    monkeypatch.setenv(f"{name.upper()}_API_KEY", "example")
+    provider["busy"] = True
+    config = ModelConfig(name, "example-model", 1000, 1.0, 5.0, base_url=provider["url"])
+    with pytest.raises(Exception) as failed:
+        anyio.run(models.build(config).ainvoke, "hi")
+    assert failed.value.status_code == 503 and len(provider["requests"]) == 1
 
 
 # ---- compose calls -----------------------------------------------------------------------------
@@ -332,3 +352,13 @@ def test_streaming_hands_over_lines_and_gives_up_in_time():
     assert (lines, done.returncode, done.stderr) == (["a\n", "b\n"], 3, "e")
     with pytest.raises(subprocess.TimeoutExpired):
         stream([sys.executable, "-c", "import time; time.sleep(30)"], dict(os.environ), "", 0.3)
+
+
+def test_giving_up_ends_a_child_that_holds_stdout_open():
+    # As `docker` does with `docker compose`.
+    child = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'input()'], stdin=None)"
+    sleeper = child.replace("input()", "import time; time.sleep(20)")
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        stream([sys.executable, "-c", sleeper], dict(os.environ), "", 0.5)
+    assert time.monotonic() - started < 5

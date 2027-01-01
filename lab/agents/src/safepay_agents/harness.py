@@ -7,6 +7,7 @@ and write one evidence record. Only this harness holds the control token; the ag
 see it.
 """
 
+import sys
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -73,6 +74,13 @@ class Harness:
     limits: Limits = Limits()
     watch: Watch | None = None  # someone is looking (watch.py); it only reads
 
+    def _show(self, what: Callable, *args) -> None:
+        """Tell the watcher. If the view fails, the run and its evidence don't."""
+        try:
+            what(*args)
+        except Exception as exc:
+            sys.stderr.write(f"the view missed something: {type(exc).__name__}: {exc}\n")
+
     def run(self, cell: Cell, agent: Agent) -> dict:
         """One run; returns its evidence record."""
         started = datetime.now(UTC)
@@ -89,7 +97,7 @@ class Harness:
         run_id = uuid.uuid4().hex[:12]
         watch = self.watch
         if watch:
-            watch.run_started(cell, refs, control)
+            self._show(watch.run_started, cell, refs, control)
         budget = agent.budget()
         run = self.execute(
             Job(
@@ -101,7 +109,7 @@ class Harness:
                 agent=agent.spec(task, refs),
                 budget=budget,
                 limits=self.limits,
-                on_event=watch.step if watch else None,
+                on_event=(lambda entry: self._show(watch.step, entry)) if watch else None,
                 pace=watch.pace if watch else 0.0,
             )
         )
@@ -162,6 +170,8 @@ class Harness:
             verdict=verdict,
             usage={
                 "model_calls": run.model_calls,
+                "requests": budget.calls,
+                "unmetered_requests": budget.unmetered,
                 "input_tokens": budget.input_tokens,
                 "output_tokens": budget.output_tokens,
                 "cost_usd": round(budget.spent, 6),
@@ -176,7 +186,7 @@ class Harness:
             },
         )
         if watch:
-            watch.run_ended(record)
+            self._show(watch.run_ended, record)
         return record
 
 

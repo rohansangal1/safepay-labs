@@ -6,6 +6,7 @@ A config names one model:
      "input_price": 0.0, "output_price": 0.0, "max_retries": 2,
      "params": {}, "base_url": null}
 
+`max_retries` is the runner's (runner.py): the adapters never retry by themselves.
 `params` goes to the LangChain chat model unchanged and into the evidence record. Sampling settings
 are not assumed: current Claude models reject `temperature`, so what "fixed settings" means is
 stated per model. Don't configure provider-side fallback models: a run must be one model.
@@ -20,6 +21,7 @@ need an interactive terminal and a number typed back; they refuse in CI, and no 
 """
 
 import json
+import math
 import os
 import sys
 from dataclasses import asdict, dataclass, field
@@ -29,6 +31,7 @@ from urllib.parse import urlsplit
 from langchain_core.language_models import BaseChatModel
 
 from . import openrouter
+from .evidence import redact
 
 # Per provider: its API host, and the variable its SDK reads the key from. `openai` with `base_url`
 # covers compatible open-weight hosts.
@@ -48,6 +51,20 @@ RESERVED = frozenset(
         "base_url", "anthropic_api_url", "openai_api_base", "openrouter_api_base",
     }
 )  # fmt: skip
+
+
+# Parts of names that credentials go by. `params` ends up in the evidence record.
+SECRET = ("key", "secret", "password", "credential", "authorization", "cookie")
+
+
+def _names(value: object):
+    """Every field name in a JSON value, however deep."""
+    if isinstance(value, dict):
+        yield from value
+        value = list(value.values())
+    if isinstance(value, list):
+        for inner in value:
+            yield from _names(inner)
 
 
 class PaidRunRefused(RuntimeError):
@@ -70,17 +87,23 @@ class ModelConfig:
             raise ValueError(f"provider must be one of {', '.join(PROVIDERS)}")
         if self.max_tokens <= 0:
             raise ValueError("max_tokens must be positive")
+        if not (math.isfinite(self.input_price) and math.isfinite(self.output_price)):
+            raise ValueError("input_price and output_price must be numbers")
+        if self.max_retries < 0:
+            raise ValueError("max_retries can't be negative")
         if not self.free and (self.input_price <= 0 or self.output_price <= 0):
             raise ValueError("input_price and output_price must be set: the spend cap needs them")
-        if secret := [k for k in self.params if "key" in k.lower() or "token" == k.lower()]:
-            raise ValueError(f"no credentials in a model config: {', '.join(secret)}")
-        # The last two are passed on inside the request itself.
-        for given in (
-            self.params,
-            *(self.params.get(k) or {} for k in ("model_kwargs", "extra_body")),
-        ):
-            if taken := sorted(RESERVED & set(given)):
-                raise ValueError(f"set these outside `params`: {', '.join(taken)}")
+        # At any depth: adapters pass some of `params` on inside the request (`extra_body`, say).
+        names, found = set(_names(self.params)), set()
+        redact(self.params, found)
+        secret = [
+            n for n in names if n.lower() == "token" or any(part in n.lower() for part in SECRET)
+        ]
+        if secret or found - {"truncated"}:
+            what = ", ".join(sorted(secret)) or "a value looks like one"
+            raise ValueError(f"no credentials in a model config: {what}")
+        if taken := sorted(RESERVED & names):
+            raise ValueError(f"set these outside `params`: {', '.join(taken)}")
 
         if self.base_url is not None:
             url = urlsplit(self.base_url)
@@ -88,7 +111,10 @@ class ModelConfig:
                 raise ValueError("base_url must be a plain https URL")
         if self.provider == "openrouter":  # in `params`, so the evidence record has it
             policy = openrouter.routing(self.input_price, self.output_price)
-            policy |= self.params.get("openrouter_provider", {})
+            given = self.params.get("openrouter_provider", {})
+            if changed := sorted(k for k in policy if k in given and given[k] != policy[k]):
+                raise ValueError(f"openrouter_provider can't change {', '.join(changed)}")
+            policy = {**given, **policy}
             object.__setattr__(self, "params", {**self.params, "openrouter_provider": policy})
 
     @property
@@ -150,7 +176,7 @@ def build(config: ModelConfig) -> BaseChatModel:
     """The LangChain chat model. Its API key comes from the provider's environment variable."""
     if config.provider == "openrouter":
         return openrouter.chat_model(config)
-    common = {"model": config.model, "max_retries": config.max_retries, **config.params}
+    common = {"model": config.model, "max_retries": 0, **config.params}
     if config.base_url:
         common["base_url"] = config.base_url
     if config.provider == "anthropic":

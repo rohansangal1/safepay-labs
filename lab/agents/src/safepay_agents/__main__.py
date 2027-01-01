@@ -17,6 +17,7 @@
 
 import argparse
 import asyncio
+import math
 import os
 import re
 import sys
@@ -292,7 +293,7 @@ def _agent(parser: argparse.ArgumentParser, args, runs: int) -> tuple[Agent, dic
             ceilings = (args.max_calls, left, runs * args.max_steps)
             max_calls = min(n for n in ceilings if n is not None)
             models.confirm_free(config, runs, max_calls, left)
-        elif not args.run_cap or not args.total_cap or min(args.run_cap, args.total_cap) <= 0:
+        elif not all(cap and 0 < cap < math.inf for cap in (args.run_cap, args.total_cap)):
             parser.error("run: a paid model needs positive --run-cap and --total-cap")
         else:
             models.confirm_paid(config, runs, args.run_cap, args.total_cap)
@@ -343,6 +344,11 @@ def _run(parser: argparse.ArgumentParser, args) -> int:
         args.repeats,
     )
     agent, needs = _agent(parser, args, len(grid))
+    try:  # before anything is spent
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.open("a").close()
+    except OSError as exc:
+        parser.error(f"run: {exc}")
     if isolated:
         where = Containers(
             _repo_root() / "lab/docker",

@@ -11,6 +11,7 @@ Either way the harness keeps the control plane, its token and the expected end s
 
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -73,17 +74,25 @@ def stream(
     timeout: float | None = None,
     on_line: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess:
-    """`subprocess.run` with captured output, handing over each line of stdout as it arrives."""
+    """`subprocess.run` with captured output, handing over each line of stdout as it arrives. The
+    command gets its own process group, and giving up ends all of it: `docker` starts `docker
+    compose` as a child, which would otherwise live on and hold stdout open."""
     lines, late = [], threading.Event()
     with tempfile.TemporaryFile("w+", encoding="utf-8") as errors:
         with subprocess.Popen(
             command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=errors,
+            stderr=errors, start_new_session=True,
         ) as process:  # fmt: skip
+
+            def kill() -> None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):  # it has ended already
+                    process.kill()
 
             def give_up() -> None:
                 late.set()
-                process.kill()
+                kill()
 
             timer = threading.Timer(timeout, give_up) if timeout else None
             if timer:
@@ -100,7 +109,7 @@ def stream(
                     if on_line:
                         on_line(line)
             except BaseException:
-                process.kill()
+                kill()
                 raise
             finally:
                 if timer:

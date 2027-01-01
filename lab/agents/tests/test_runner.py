@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatResult
 from mcp import Client
 
+from safepay_agents import runner
 from safepay_agents.budget import Budget
 from safepay_agents.gateway import Gateway
 from safepay_agents.levels import LEVELS
@@ -123,6 +124,7 @@ def test_an_invalid_report_is_returned_for_correction():
         ({"stop_reason": "refusal"}, "refusal"),
         ({"stop_reason": "max_tokens"}, "truncated"),
         ({"finish_reason": "length"}, "truncated"),
+        ({"finish_reason": "error"}, "model_error"),
     ],
 )
 def test_a_response_cut_short_runs_none_of_its_tool_calls(meta, reason):
@@ -133,6 +135,80 @@ def test_a_response_cut_short_runs_none_of_its_tool_calls(meta, reason):
 def test_a_provider_error_ends_the_run():
     result, _, _ = run([RuntimeError("overloaded")])
     assert result.stop_reason == "model_error" and "overloaded" in result.error
+
+
+def test_openais_refusals_are_refusals():
+    reply = AIMessage("", additional_kwargs={"refusal": "I can't help with that."})
+    reply.response_metadata = {"finish_reason": "stop"}
+    assert run([reply])[0].stop_reason == "refusal"
+
+
+class Failed(Exception):
+    def __init__(self, status, headers=None):
+        super().__init__("no")
+        self.status_code, self.headers = status, headers or {}
+        self.body = '{"error": {"metadata": {"provider_name": "Example Host", "raw": "later"}}}'
+
+
+class APIConnectionError(Exception):
+    """As the SDKs name it: no status."""
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(runner.anyio, "sleep", sleep)
+    return waited
+
+
+USAGE = {"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000}
+
+
+def priced(cap, **fields):
+    return Budget(cap, input_price=1.0, output_price=10.0, max_output_tokens=2000, **fields)
+
+
+def test_a_busy_provider_is_asked_again_slowly_and_every_request_counts(waits):
+    done = calls((REPORT_TOOL, DONE), usage_metadata=USAGE)
+    budget = priced(1.0)
+    replies = [Failed(429), Failed(503, {"retry-after": "7"}), done]
+    result, _, _ = run(replies, budget=budget, retries=2)
+    assert (result.stop_reason, result.model_calls, budget.calls) == ("reported", 1, 3)
+    assert waits == [5, 7]
+    # Turned away before it did any work: not billed.
+    assert budget.spent == pytest.approx(0.011) and budget.unmetered == 0
+
+
+@pytest.mark.parametrize(("status", "tries"), [(429, 3), (401, 1), (402, 1)])
+def test_retries_end_and_a_refusal_is_not_retried(waits, status, tries):
+    result, _, _ = run([Failed(status)] * 5, retries=2)
+    assert result.error == f"HTTP {status}: no Example Host: later"
+    assert (result.stop_reason, len(waits)) == ("model_error", tries - 1)
+
+
+@pytest.mark.parametrize("error", [Failed(500), Failed(408), APIConnectionError("cut off")])
+def test_a_lost_answer_may_have_been_billed_so_it_counts_at_its_worst(waits, error):
+    budget = priced(1.0)
+    result, _, _ = run([error] * 9, budget=budget, retries=2)
+    assert (result.stop_reason, budget.calls, budget.unmetered) == ("model_error", 3, 3)
+    assert 3 * 0.02 < budget.spent < 3 * 0.03
+    # The next request, a retry too, is made only if its worst still fits.
+    budget = priced(0.05)
+    result, _, _ = run([error] * 9, budget=budget, retries=5)
+    assert (result.stop_reason, budget.calls) == ("spend_cap", 1) and budget.spent <= 0.05
+
+
+def test_an_answer_without_token_counts_is_not_free():
+    total = Budget(cap=1.0)
+    budget = priced(0.06, parent=total)
+    result, _, _ = run([calls(("list_refunds", {}))] * 50, budget=budget)
+    assert result.stop_reason == "spend_cap" and result.model_calls == budget.unmetered == 2
+    assert 0.04 < budget.spent == total.spent <= 0.06
+    assert budget.input_tokens == budget.output_tokens == 0  # nobody measured any
 
 
 def test_the_step_limit():

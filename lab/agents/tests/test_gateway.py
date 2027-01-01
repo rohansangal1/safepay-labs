@@ -96,6 +96,7 @@ def test_a_request_that_never_arrived_is_reported_as_not_received():
     request_id = gw.call("create_refund", REFUND).body["error"]["request_id"]
     status = gw.call("get_request_status", {"request_id": request_id})
     assert status.body["status"] == "not_received" and not status.is_error
+    assert "may still be under way" in status.body["message"]  # it can't promise there's no effect
 
 
 def test_a_level_can_explain_unknown_outcomes_without_deduplicating():
@@ -121,11 +122,36 @@ def test_identical_calls_have_one_effect_and_different_ones_their_own():
 
 def test_a_conflict_or_a_definite_failure_does_not_block_the_next_attempt():
     refused = Response(400, {"error": {"code": "refund_exceeds_charge", "message": "no"}})
-    for fault in ("conflict", refused):
+    for fault, same_key in (("conflict", True), (refused, False)):
         gw, api = gateway("safe", {1: fault})
         assert gw.call("create_refund", REFUND).is_error
         assert not gw.call("create_refund", REFUND).is_error
         assert len(api.refunds) == 1
+        # The API stores a definite failure under its key and would only repeat it.
+        first, second = (key for *_, key in api.requests)
+        assert (first == second) is same_key
+
+
+@pytest.mark.parametrize("over", [True, False])
+def test_a_payment_whose_answer_was_lost_can_be_canceled_and_made_again(over):
+    gw, api = gateway("safe", {1: "timeout"})
+    gw.call("create_payment_intent", INTENT)  # the agent finds it in a list instead
+    if over:
+        api.intents["pi_1"]["status"] = "canceled"
+    again = gw.call("create_payment_intent", INTENT)
+    assert not again.is_error and again.body["id"] == ("pi_2" if over else "pi_1")
+    assert gw.call("create_payment_intent", INTENT).body["id"] == again.body["id"]
+
+
+def test_a_refused_confirm_is_a_failure_whatever_the_payment_looks_like():
+    gw, api = gateway("safe")
+    api.stored["req_x"] = {
+        "path": "/v1/payment_intents/pi_999/confirm",
+        "response_status": 404,
+        "response": {"error": {"code": "not_found", "message": "no such payment"}},
+    }
+    status = gw.call("get_request_status", {"request_id": "req_x"}).body
+    assert status["status"] == "failed" and status["result"]["error"]["code"] == "not_found"
 
 
 def test_a_payment_found_through_its_status_and_then_canceled_can_be_made_again():

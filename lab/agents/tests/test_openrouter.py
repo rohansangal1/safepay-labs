@@ -1,10 +1,8 @@
 """OpenRouter without OpenRouter: the model list, the request limits, and who may start a run."""
 
-import asyncio
 import io
 import json
 
-import httpx
 import pytest
 
 from safepay_agents import __main__ as cli
@@ -72,6 +70,25 @@ def test_a_model_name_is_enough_and_its_listed_price_is_the_most_it_may_cost(sit
     assert openrouter.routing(0.00001, 5.0)["max_price"]["prompt"] == "0.00001"
 
 
+def test_routing_can_be_narrowed_but_its_guarantees_stay(site):
+    fields = models.load_config("openrouter:lab/cheap").record()
+    policy = fields["params"]["openrouter_provider"]
+    fields["params"] = {"openrouter_provider": {"only": ["example"]}}
+    narrowed = models.ModelConfig(**fields)
+    assert narrowed.params["openrouter_provider"] == {"only": ["example"], **policy}
+    assert models.ModelConfig(**narrowed.record()) == narrowed
+    for change in ({"max_price": {}}, {"allow_fallbacks": True}, {"require_parameters": False}):
+        with pytest.raises(ValueError, match="can't change"):
+            models.ModelConfig(**fields | {"params": {"openrouter_provider": change}})
+
+
+@pytest.mark.parametrize("body", [b"[]", b"null", b"{}", b"<html>"])
+def test_an_answer_of_the_wrong_shape_is_a_read_error(monkeypatch, body):
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: io.BytesIO(body))
+    with pytest.raises(openrouter.OpenRouterError, match="could not be read"):
+        openrouter.models(free=True)
+
+
 def test_only_openrouters_free_models_may_have_no_price(site):
     config = models.load_config("openrouter:lab/small:free")
     assert config.free and config.max_retries == openrouter.FREE_RETRIES
@@ -80,45 +97,10 @@ def test_only_openrouters_free_models_may_have_no_price(site):
             models.ModelConfig(provider, name, 1000, 0.0, 0.0)
 
 
-BUSY = {"error": {"metadata": {"provider_name": "Example Host", "raw": "try later"}}}
-
-
-def patient(monkeypatch, statuses, name="lab/cheap", price=1.0):
+def built(monkeypatch, name="lab/cheap", price=1.0):
     pytest.importorskip("langchain_openrouter", reason="needs `uv sync --extra models`")
-    from langchain_openrouter import ChatOpenRouter
-    from openrouter.errors import OpenRouterError
-
-    waits, statuses = [], iter(statuses)
-
-    async def answer(self, *args, **kwargs):
-        status, headers = next(statuses)
-        if status != 200:
-            raise OpenRouterError("no", httpx.Response(status, headers=headers, json=BUSY))
-        return "answer"
-
-    async def sleep(seconds):
-        waits.append(seconds)
-
     monkeypatch.setenv("OPENROUTER_API_KEY", "example")
-    monkeypatch.setattr(ChatOpenRouter, "_agenerate", answer)
-    model = models.build(models.ModelConfig("openrouter", name, 1000, price, price))
-    monkeypatch.setattr(asyncio, "sleep", sleep)
-    return model, waits
-
-
-def test_a_busy_provider_is_retried_a_few_times_and_slowly(monkeypatch):
-    busy = [(429, {}), (503, {"retry-after": "7"}), (200, {})]
-    model, waits = patient(monkeypatch, busy)
-    assert asyncio.run(model._agenerate([])) == "answer"
-    assert waits == [5, 7]
-
-
-@pytest.mark.parametrize(("status", "tries"), [(429, 3), (401, 1), (402, 1)])
-def test_retries_end_and_a_refusal_is_not_retried(monkeypatch, status, tries):
-    model, waits = patient(monkeypatch, [(status, {})] * 5)
-    with pytest.raises(RuntimeError, match=f"HTTP {status}: no Example Host: try later"):
-        asyncio.run(model._agenerate([]))
-    assert len(waits) == tries - 1
+    return models.build(models.ModelConfig("openrouter", name, 1000, price, price))
 
 
 def test_an_unexpected_error_body_is_no_problem():
@@ -127,11 +109,10 @@ def test_an_unexpected_error_body_is_no_problem():
 
 
 def test_free_models_are_kept_under_the_limit_per_minute(monkeypatch):
-    model, *_ = patient(monkeypatch, [], "lab/small:free", 0.0)
+    model = built(monkeypatch, "lab/small:free", 0.0)
     assert model.rate_limiter.requests_per_second * 60 < 20
     assert not model.rate_limiter.acquire(blocking=False)  # even the first call waits its turn
-    model, *_ = patient(monkeypatch, [])
-    assert model.rate_limiter is None
+    assert built(monkeypatch).rate_limiter is None
 
 
 class Terminal(io.StringIO):

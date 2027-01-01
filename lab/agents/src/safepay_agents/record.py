@@ -80,6 +80,10 @@ def keep(source: Path, root: Path, purpose: str) -> Path:
     with target.open("x", encoding="utf-8") as f:
         for r in records:
             f.write(json.dumps(public(r), sort_keys=True, ensure_ascii=False) + "\n")
-    with (root / "docs/RESEARCH_LOG.md").open("a", encoding="utf-8") as f:
-        f.write("\n" + text)
+    try:
+        with (root / "docs/RESEARCH_LOG.md").open("a", encoding="utf-8") as f:
+            f.write("\n" + text)
+    except OSError:
+        target.unlink()  # both or neither, so it can be tried again
+        raise
     return target

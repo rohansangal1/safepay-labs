@@ -102,7 +102,7 @@ uv run python -m safepay_agents run --watch --model openrouter:MODEL_ID --seed 1
 
 **OpenRouter** needs no config file: the price and limits come from its public model list.
 
-- A `:free` model costs nothing but is rationed: 20 requests a minute and 1,000 a day (50 a day if the account never bought $10 of credits). The runner stays under the first, asks how many are left today, and stops at that number or at `--max-calls`. Expect roughly 8 requests a run; a retry after a busy signal isn't counted by the runner, but OpenRouter may count it.
+- A `:free` model costs nothing but is rationed: 20 requests a minute and 1,000 a day (50 a day if the account never bought $10 of credits). The runner stays under the first, asks how many are left today, and stops at that number or at `--max-calls`. Expect roughly 8 requests a run, more when the host is busy: a retry is a request too, and counts.
 - A paid one also needs `--run-cap` and `--total-cap`, in dollars. Requests refuse any host dearer than the listed price.
 - A failing host is an error, never a silent switch to another. The host that answered isn't recorded; to fix it, use a config file with `"params": {"openrouter_provider": {"only": ["HOST"]}}`.
 - Free models come and go, and their prompts may be kept or trained on by the host. All data here is synthetic.
@@ -111,7 +111,7 @@ uv run python -m safepay_agents run --watch --model openrouter:MODEL_ID --seed 1
 
 The grid stops early after three model errors in a row, or when a cap leaves no room for the rest.
 
-`src/safepay_agents/models.py` describes the config file: provider, model id, `max_tokens`, today's prices and any settings. The provider's API key comes from its usual environment variable and never goes in the file. The command prints the number of runs and the caps, and asks for the cap (or, for a free model, the number of requests) to be typed back. It refuses in CI and without an interactive terminal, and has no flag to skip that. The spend cap is checked **before** each call, against the most that call could cost.
+`src/safepay_agents/models.py` describes the config file: provider, model id, `max_tokens`, today's prices and any settings. The provider's API key comes from its usual environment variable and never goes in the file. The command prints the number of runs and the caps, and asks for the cap (or, for a free model, the number of requests) to be typed back. It refuses in CI and without an interactive terminal, and has no flag to skip that. The spend cap is checked **before** each request, retries included, against the most that request could cost. A request whose cost nobody reports (a lost answer, or an answer without token counts) is counted at that most; the evidence says how many there were (`usage.unmetered_requests`).
 
 Sessions with real models so far are in the [research log](../../docs/RESEARCH_LOG.md). The Anthropic and OpenAI adapters have been tested only against a fake provider on loopback, through the egress proxy.
 

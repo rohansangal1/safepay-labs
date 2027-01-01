@@ -60,7 +60,8 @@ SHAPE = {
         "end_state_ok": bool, "success": bool, "reported": _MAYBE_TEXT, "mismatches": list,
     },
     "usage": {
-        "model_calls": int, "input_tokens": int, "output_tokens": int, "cost_usd": _NUMBER,
+        "model_calls": int, "requests": int, "unmetered_requests": int, "input_tokens": int,
+        "output_tokens": int, "cost_usd": _NUMBER,
     },
     "transcript": list,
     "redactions": list,
@@ -148,7 +149,8 @@ def build(**fields) -> dict:
         "redaction_policy": REDACTION_POLICY,
         **fields,
     }
-    for name in ("transcript", "outcome", "verdict", "prompts", "fault", "model"):
+    # `ledger` too: an agent's descriptions and keys are stored there. No rule matches its ids.
+    for name in ("transcript", "outcome", "ledger", "verdict", "prompts", "fault", "model"):
         record[name] = redact(record.get(name), kinds)
     record["redactions"] = sorted(kinds)
     validate(record)

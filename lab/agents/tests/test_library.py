@@ -7,7 +7,7 @@ import urllib.request
 import pytest
 
 from safepay_agents.evidence import RECORD_TYPE
-from safepay_agents.library import Library, find, session_events, summary
+from safepay_agents.library import Library, find, read_lines, session_events, summary
 
 
 def record(level="none", harms=(), excluded=False, success=True) -> dict:
@@ -70,6 +70,16 @@ def test_a_session_without_a_saved_view_is_rebuilt_from_its_evidence(tmp_path):
         {"harm": "duplicate_payment", "detail": "paid again", "cause": "agent"}
     ]
     assert "someone@example.com" not in json.dumps(events)
+
+
+def test_a_record_kept_without_its_transcript_can_still_be_opened(tmp_path):
+    kept = {k: v for k, v in record().items() if k != "transcript"}
+    kept["prompts"] = {"instruction": "Pay\u2028it."}  # not a line's end
+    path = tmp_path / "x.jsonl"
+    path.write_text(json.dumps(kept, ensure_ascii=False) + "\n")
+    events = session_events(path, read_lines(path))
+    assert [e["type"] for e in events] == ["grid", "run", "step", "end", "done"]
+    assert "no transcript" in events[2]["entry"]["text"]
 
 
 def test_a_run_left_out_is_not_blamed_on_the_agent(tmp_path):

@@ -39,7 +39,7 @@ def _get(path: str, key: str | None = None) -> dict:
     except urllib.error.HTTPError as exc:
         why = "it doesn't accept OPENROUTER_API_KEY" if exc.code == 401 else f"HTTP {exc.code}"
         raise OpenRouterError(f"OpenRouter: {why}") from exc
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         raise OpenRouterError(f"OpenRouter could not be read: {exc}") from exc
 
 
@@ -115,32 +115,16 @@ def explain(body: str) -> str:
 
 
 def chat_model(config):
-    """ChatOpenRouter that waits its turn. The adapter's own retries come many to the second, which
-    a free model's limits punish, so they are off and `max_retries` is ours: a few, spaced out."""
-    import asyncio
-
+    """ChatOpenRouter that keeps under a free model's limit per minute and never retries: its
+    retries come many to the second, which that limit punishes. The runner does it (runner.py)."""
     from langchain_core.rate_limiters import InMemoryRateLimiter
     from langchain_openrouter import ChatOpenRouter
-    from openrouter.errors import OpenRouterError as ApiError
-
-    class Patient(ChatOpenRouter):
-        async def _agenerate(self, *args, **kwargs):
-            for attempt in range(config.max_retries + 1):
-                try:
-                    return await super()._agenerate(*args, **kwargs)
-                except ApiError as exc:
-                    again = exc.status_code in (408, 429) or exc.status_code >= 500
-                    if not again or attempt == config.max_retries:
-                        why = f"HTTP {exc.status_code}: {exc} {explain(exc.body)}".strip()
-                        raise RuntimeError(why) from exc
-                    asked = exc.headers.get("retry-after", "")
-                    await asyncio.sleep(min(60, int(asked) if asked.isdigit() else 5 * 4**attempt))
 
     limiter = None
     if config.model.endswith(FREE):
         # Starts empty, so the first call of each run waits too: every run is a new process.
         limiter = InMemoryRateLimiter(requests_per_second=FREE_PER_MINUTE / 60, max_bucket_size=1)
-    return Patient(
+    model = ChatOpenRouter(
         model=config.model,
         max_tokens=config.max_tokens,
         max_retries=0,
@@ -151,3 +135,6 @@ def chat_model(config):
         **({"base_url": config.base_url} if config.base_url else {}),
         **config.params,
     )
+    # With `max_retries=0` the adapter says nothing about retries, and its SDK then has its own.
+    model.client.sdk_configuration.retry_config = None
+    return model

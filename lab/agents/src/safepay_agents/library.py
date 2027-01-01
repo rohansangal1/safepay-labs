@@ -13,10 +13,12 @@ from urllib.parse import unquote
 from .evidence import RECORD_TYPE, redact
 from .watch import Local, end_event, grid_event
 
+NOT_KEPT = "(This copy of the record has no transcript. It is with the original evidence.)"
+
 
 def read_lines(path: Path) -> list[dict]:
     """The file's JSON objects. A last line cut off mid-write (a run still going) is left out."""
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
     out = []
     for number, line in enumerate(lines, 1):
         try:
@@ -84,7 +86,11 @@ def rebuilt(records: list[dict]) -> list[dict]:
         events.append(
             {"type": "run", "run": i, "instruction": r["prompts"]["instruction"], "accounts": []}
         )
-        events += [{"type": "step", "run": i, "entry": entry} for entry in r["transcript"]]
+        # A record kept for the paper (record.py) has only its transcript's hash.
+        kept = r.get("transcript")
+        if kept is None:
+            kept = [{"type": "model", "text": NOT_KEPT, "tool_calls": []}]
+        events += [{"type": "step", "run": i, "entry": entry} for entry in kept]
         events.append(end_event(i, r))
     return events
 

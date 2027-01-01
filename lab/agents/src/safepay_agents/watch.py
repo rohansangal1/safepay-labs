@@ -2,8 +2,10 @@
 
 `Watch` turns a running grid into small events. After every tool call it reads the ledger snapshot
 and the fault log from the control plane, compares them with the last ones, and says which money
-moved and which fault struck. It only reads, and nothing it learns goes to the agent. Every string
-is scrubbed (evidence.redact) before it leaves.
+moved and which fault struck. An isolated agent doesn't wait for that reading, so what is shown
+beside a step is everything since the step before: an agent that makes two payments at once can have
+both beside the first. The verdicts don't come from here. It only reads, and nothing it learns goes
+to the agent. Every string is scrubbed (evidence.redact) before it leaves.
 
 `Viewer` serves those events, and the page that draws them (view/), on loopback only. A new browser
 gets everything so far, then the rest as it happens. The events are also written next to the
@@ -11,6 +13,7 @@ evidence file, so `python -m safepay_agents watch FILE` can play a run back late
 """
 
 import json
+import secrets
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -262,6 +265,7 @@ class Viewer(Local):
     def __init__(self, port: int = 0, log: Path | None = None) -> None:
         self._events: list[str] = []
         self._more = threading.Condition()
+        self._name = secrets.token_hex(4)  # a tab left open may ask with another viewer's numbers
         self._log = Log(log) if log is not None else None
         super().__init__(port)
 
@@ -281,8 +285,8 @@ class Viewer(Local):
 
     def _stream(self, request: BaseHTTPRequestHandler) -> None:
         """Server-sent events. A browser that reconnects says where it was."""
-        last = request.headers.get("Last-Event-ID", "")
-        sent = int(last) + 1 if last.isdigit() else 0
+        name, _, last = request.headers.get("Last-Event-ID", "").partition("-")
+        sent = int(last) + 1 if name == self._name and last.isdigit() else 0
         request.close_connection = True
         request.send_response(200)
         request.send_header("Content-Type", "text/event-stream")
@@ -294,7 +298,9 @@ class Viewer(Local):
                     if len(self._events) <= sent:
                         self._more.wait(10)
                     fresh = self._events[sent:]
-                text = "".join(f"id: {sent + i}\ndata: {e}\n\n" for i, e in enumerate(fresh))
+                text = "".join(
+                    f"id: {self._name}-{sent + i}\ndata: {e}\n\n" for i, e in enumerate(fresh)
+                )
                 request.wfile.write((text or ": still here\n\n").encode())
                 request.wfile.flush()
                 sent += len(fresh)
@@ -304,7 +310,8 @@ class Viewer(Local):
 
 def play(path: Path, publish: Callable[[dict], None], wait: Callable[[float], None], pace: float):
     """Publish a saved view again, waiting `pace` seconds after each thing an agent did."""
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    lines = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+    for number, line in enumerate(lines, 1):
         event = json.loads(line)
         if not isinstance(event, dict) or "type" not in event:
             raise ValueError(f"{path}:{number}: not a saved view")
