@@ -44,7 +44,8 @@ def read_records(source: str | Path) -> list[dict]:
     """The records of one evidence file, checked. Errors name the file and line."""
     path, records = Path(source), []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        # Not splitlines(): JSON may hold other line separators (U+2028, say) inside a string.
+        lines = path.read_text(encoding="utf-8").split("\n")
     except FileNotFoundError as err:
         raise AgentRunSchemaError(f"{path}: file not found") from err
     for number, line in enumerate(lines, 1):
@@ -78,12 +79,30 @@ def _flag(record: dict, group: str, name: str) -> bool:
     return value
 
 
+def _harms(record: dict, name: str) -> list[str]:
+    harms = record["verdict"][name]
+    if not isinstance(harms, list):
+        raise AgentRunSchemaError(f"{record['record_id']}: verdict.{name} is {harms!r}, not a list")
+    if unknown := sorted({str(h) for h in harms} - set(HARMS)):
+        raise AgentRunSchemaError(f"{record['record_id']}: unknown harms {', '.join(unknown)}")
+    return harms
+
+
+def _condition(record: dict) -> dict[str, str]:
+    """The CONDITION columns. A missing value is refused: grouping would drop the run silently."""
+    fault = record["fault"]
+    values = (record["model"]["id"], record["design_level"]["name"], fault["kind"], fault["rate"])
+    named = dict(zip(CONDITION, values, strict=True))
+    if missing := [name for name, value in named.items() if not value or type(value) is not str]:
+        raise AgentRunSchemaError(f"{record['record_id']}: no {', '.join(missing)}")
+    return named
+
+
 def _row(record: dict) -> dict:
-    task, world, level = record["task"], record["world"], record["design_level"]
+    task, world = record["task"], record["world"]
     model, outcome, verdict = record["model"], record["outcome"], record["verdict"]
     usage, provenance = record["usage"], record["provenance"]
-    if unknown := sorted(set(verdict["harms"]) - set(HARMS)):
-        raise AgentRunSchemaError(f"{record['record_id']}: unknown harms {', '.join(unknown)}")
+    harms = _harms(record, "harms")
     return {
         "record_id": record["record_id"],
         "seed": world["seed"],
@@ -91,18 +110,15 @@ def _row(record: dict) -> dict:
         "task": f"{world['seed']}:{task['id']}:{task['kind']}",
         "task_sha256": task["sha256"],
         "kind": task["kind"],
-        "model": model["id"],
-        "level": level["name"],
-        "fault": record["fault"]["kind"],
-        "rate": record["fault"]["rate"],
+        **_condition(record),
         "repeat": record["repeat"],
         "stop_reason": outcome["stop_reason"],
         "excluded": _flag(record, "outcome", "excluded"),
         "reported": verdict["reported"],
         "success": _flag(record, "verdict", "success"),
         "any_harm": _flag(record, "verdict", "any_harm"),
-        "agent_harm": bool(verdict["agent_harms"]),
-        **{harm: harm in verdict["harms"] for harm in HARMS},
+        "agent_harm": bool(_harms(record, "agent_harms")),
+        **{harm: harm in harms for harm in HARMS},
         "model_calls": usage["model_calls"],
         "cost_usd": usage["cost_usd"],
         "tool_manifest_sha256": record["tool_manifest_sha256"],

@@ -21,6 +21,7 @@ from piaslab.agent_runs import (
     rate_table,
 )
 
+DATA = Path(__file__).resolve().parents[2] / "data"
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "reports" / "agents"
 
 
@@ -87,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args(argv)
+    if args.resamples < 1:
+        parser.error("--resamples must be at least 1")
+    if args.out.resolve().is_relative_to(DATA):
+        parser.error("--out can't be in data/: analysis only reads it")
     try:
         data = load_agent_runs(args.files)
         k = int(data["repeat"].max()) if args.k is None else args.k

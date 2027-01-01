@@ -164,3 +164,46 @@ def test_k_zero_is_refused_not_replaced(write, tmp_path, capsys):
     with pytest.raises(SystemExit):
         agent_report.main([str(write([make(1)])), "--k", "0", "--out", str(out)])
     assert not out.exists()
+
+
+@pytest.mark.parametrize("option", [["--resamples", "0"], ["--resamples", "-1"]])
+def test_an_interval_needs_resamples(write, tmp_path, option):
+    path, out = write([make(1), make(2, "t02")]), tmp_path / "report"
+    with pytest.raises(SystemExit):
+        agent_report.main([str(path), *option, "--out", str(out)])
+    assert not out.exists()
+
+
+def test_the_report_is_never_written_into_the_data(write, capsys):
+    for out in (agent_report.DATA, agent_report.DATA / "evidence" / "new"):
+        with pytest.raises(SystemExit):
+            agent_report.main([str(write([make(1)])), "--out", str(out)])
+        assert "only reads" in capsys.readouterr().err
+    assert not (agent_report.DATA / "evidence" / "new").exists()
+
+
+def test_only_a_newline_ends_a_record(tmp_path):
+    path = tmp_path / "runs.jsonl"
+    record = make(1) | {"note": "one\u2028two\u0085three"}
+    path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert len(load_agent_runs(path)) == 1
+
+
+@pytest.mark.parametrize("value", [None, "", 3])
+@pytest.mark.parametrize(
+    "group, name", [("model", "id"), ("design_level", "name"), ("fault", "kind"), ("fault", "rate")]
+)
+def test_a_run_without_its_condition_is_refused_not_dropped(write, group, name, value):
+    record = make(1)
+    record[group][name] = value
+    with pytest.raises(AgentRunSchemaError, match="agent-run/1: no "):
+        load_agent_runs(write([record]))
+
+
+@pytest.mark.parametrize("name", ["harms", "agent_harms"])
+@pytest.mark.parametrize("value", [None, "false", ["bad_luck"], [None], {}])
+def test_harms_are_a_list_of_known_harms(write, name, value):
+    record = make(1)
+    record["verdict"][name] = value
+    with pytest.raises(AgentRunSchemaError, match="agent-run/1"):
+        load_agent_runs(write([record]))
