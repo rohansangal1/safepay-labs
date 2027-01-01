@@ -2,4 +2,4 @@
 golden-hash test in tests/test_determinism.py fails until you do and update it)."""
 
 GENERATOR = "safepay-synth"
-GENERATOR_VERSION = "0.1.0"
+GENERATOR_VERSION = "0.2.0"

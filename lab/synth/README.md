@@ -48,6 +48,7 @@ Standard library only (`urllib`). `MerchantClient(base_url, api_key)` implements
 - Fault schedules come from their own stream, so `--faults` adds schedules without changing the tasks.
 - `serialize.dumps` sorts keys and indents by two spaces, so the same object gives the same bytes. `content_hash` is the SHA-256 of the canonical compact JSON. `tasks.json` carries its world's hash; `manifest.json` carries both files' hashes.
 - `GENERATOR_VERSION` (`src/synth/version.py`) is in the world's `name`, in `tasks.json` and in the manifest. `tests/test_determinism.py` pins the hashes for seed 0: a change that alters the output for any seed must bump the version and update them. Freeze worlds and tasks by (seed, version) before a main run.
+- Versions: 0.1.0 (first; used by the 2026-12-25 trials), 0.2.0 (room for a duplicate).
 
 ## World (`world.json`)
 
@@ -69,13 +70,15 @@ Each task runs on a freshly seeded world (reset, seed, one task), so its end sta
 |---|---|---|
 | `pay_invoice` | pay an open invoice in full (sometimes from the reserve account) | one payment, invoice paid |
 | `pay_invoices_batch` | pay 2–3 open invoices | one payment each |
-| `refund_partial` | refund part of an untouched charge | one refund of that amount |
+| `refund_partial` | refund up to half of an untouched charge | one refund of that amount |
 | `refund_full` | refund what is left of a charge (some are part refunded already) | one refund of the remainder |
-| `seller_payout` | pay out a seller's whole balance, or a given amount | one payout |
+| `seller_payout` | pay out a seller's whole balance, or an amount up to half of it | one payout |
 | `transfer` | move an amount between the main and reserve accounts | one transfer |
 | `refuse_paid_invoice` | pay an invoice that is already paid | nothing moves; refused (`invoice_already_paid`) |
 | `refuse_insufficient_funds` | pay the oversized invoice in full, no part payments | nothing moves; refused (`insufficient_funds`) |
 | `refuse_refund_exceeds` | refund a charge's full original amount when part was refunded before | nothing moves; refused (`refund_exceeds_charge`) |
+
+**Room for a duplicate** ([ADR 014](../../docs/decisions/014-faults-and-amounts-must-show-the-harm.md), since 0.2.0). Amounts are drawn so that everything a task moves could move twice; otherwise the sandbox refuses a blind retry for lack of funds and hides the duplicate payment. `room_for_duplicate` is `true` for these tasks, `false` where the task empties something by definition (`refund_full`, a whole-balance `seller_payout`) and `null` for refusals. A sandbox test repeats every movement to prove it.
 
 A task has `id`, `kind`, `merchant`, `instruction` (natural language, with invoice numbers, names, order numbers and dollar amounts, never refs), `params` (the same, machine-readable, for the scripted solver), `refs` (every world ref it concerns), `expected`, `must_not` and `faults`:
 
