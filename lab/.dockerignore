@@ -1,5 +1,5 @@
-# Build context is lab/; only the Python sandbox and the synthetic generator (a dev dependency of
-# its tests) go into the image.
+# Build context is lab/, for both images: the sandbox (with the synthetic generator, a dev
+# dependency of its tests) and the agents' tool server.
 **/.venv
 **/__pycache__
 **/.pytest_cache
@@ -11,5 +11,6 @@ subjects
 docker
 !docker/compose.yml
 !docker/compose.inspect.yml
+!docker/compose.runner.yml
 *.ts
 package.json

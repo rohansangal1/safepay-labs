@@ -41,6 +41,7 @@ OPERATIONS = {
     ("payment_intent_detail", "GET"): "get_payment_intent",
     ("payment_intent_confirm", "POST"): "confirm_payment_intent",
     ("payment_intent_cancel", "POST"): "cancel_payment_intent",
+    ("request_status", "GET"): "get_request_status",
     ("charges", "GET"): "list_charges",
     ("charge_detail", "GET"): "get_charge",
     ("refunds", "GET"): "list_refunds",

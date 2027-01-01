@@ -14,6 +14,8 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /lab
 COPY pyproject.toml uv.lock .python-version ./
 COPY sandbox/pyproject.toml sandbox/
+# The other workspace member: uv needs its manifest to read the lock; it is not installed here.
+COPY agents/pyproject.toml agents/
 # The synthetic generator (lab/synth, standard library only) is a workspace member and a dev
 # dependency of the sandbox's tests (tests/test_synth.py), so its source is needed to sync.
 COPY synth/ synth/
@@ -23,7 +25,7 @@ RUN cd sandbox && uv sync --locked
 
 COPY sandbox/ sandbox/
 # The compose files, so the image's tests can check the network topology (tests/test_compose.py).
-COPY docker/compose.yml docker/compose.inspect.yml docker/
+COPY docker/compose.yml docker/compose.inspect.yml docker/compose.runner.yml docker/
 WORKDIR /lab/sandbox
 RUN SANDBOX_DATABASE_URL=postgres://x@127.0.0.1/x python manage.py collectstatic --noinput -v 0 \
     && useradd --system --no-create-home sandbox

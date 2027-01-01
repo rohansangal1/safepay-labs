@@ -6,7 +6,7 @@ from django.test import override_settings
 from ledger import services
 from ledger.models import Account, IdempotencyKey, JournalTransaction, Party, PaymentIntent
 
-from .conftest import Api, balance
+from .conftest import Api, balance, build_world
 
 
 def pay_body(world, **extra):
@@ -237,3 +237,32 @@ def test_failed_request_does_not_leave_a_half_written_effect(api, world):
     assert JournalTransaction.objects.count() == before
     # The refusal itself is stored, so the same retry gets the same answer.
     assert IdempotencyKey.objects.get(key="k9").response_status == 400
+
+
+# ---- request status lookup ---------------------------------------------------------------------
+
+
+def test_request_status_returns_the_stored_response(api, world):
+    body = {"charge": world.charge.public_id, "amount": 500}
+    created = api.post("refunds", body, key="look-1").json()
+    found = api.get("requests", idempotency_key="look-1")
+    assert found.status_code == 200
+    assert found.json() == {
+        "object": "request",
+        "idempotency_key": "look-1",
+        "method": "POST",
+        "path": "/v1/refunds",
+        "response_status": 201,
+        "response": created,
+    }
+
+
+def test_request_status_is_404_for_a_key_never_processed_and_400_without_one(api):
+    assert api.get("requests", idempotency_key="nope").status_code == 404
+    assert api.get("requests").status_code == 400
+
+
+def test_request_status_never_shows_another_merchants_request(api, world):
+    build_world(key="sk_sandbox_other")
+    api.post("refunds", {"charge": world.charge.public_id, "amount": 500}, key="mine")
+    assert Api("sk_sandbox_other").get("requests", idempotency_key="mine").status_code == 404
