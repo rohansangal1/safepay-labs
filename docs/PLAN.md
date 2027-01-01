@@ -31,8 +31,8 @@ Vulnerability work stays confined to owned and locally run open-source software
 | Reference checkout, fake provider | TypeScript, `node:sqlite` | `lab/emulator`, `lab/subjects/reference` | Built |
 | Payments sandbox (ledger, intents, refunds, payouts, idempotency, fault layer, admin) | Django, Postgres | `lab/sandbox/` | v0 built, with fault layer and test-control API (own port and network) |
 | Agent tool server | MCP server (Python) over the sandbox API | `lab/agents/` | v0 built, four design levels |
-| Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | v0 built and calibrated with scripted agents; no real model run yet |
-| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | v0 built (worlds, tasks with expected end states, fault schedules, scripted solver, checker); tool manifests to do |
+| Agent runner and agent harm oracle | Python, LangChain/LangGraph, several model providers | `lab/agents/` | Built and calibrated with scripted agents. Three trial sessions with real models logged ([RESEARCH_LOG.md](RESEARCH_LOG.md)); the pilot has not run |
+| Synthetic worlds, tasks, fault schedules, tool manifests | Python, seeded generator | `lab/synth/` | v0.2 built (worlds, tasks with expected end states and room for a duplicate, fault schedules, scripted solver, checker); tool manifests to do |
 | Isolation | Docker + compose, one fresh stack per run, egress allowlist | `lab/docker/` | Built: sandbox, Postgres, tool server, and a runner container per run whose only way out is an allowlisting proxy |
 | Analysis | Python (uv), pandas, seeded bootstrap | `analysis/` | Built, to extend |
 | Researcher portal | FastAPI gate + static portal, Neon Postgres | `portal/`, `api/`, `site/` | Built, ingest to do |
@@ -51,12 +51,14 @@ The Python projects under `lab/` form one uv workspace with a committed `uv.lock
 - [ ] Vercel: connect the GitHub repo for per-PR previews (project already created, SSO-protected).
 - [x] Dependabot pytest 9 bump merged.
 - [x] Docker Desktop installed locally.
-- [ ] Model API keys in a git-ignored `.env` with a spend cap set on each provider account.
+- [ ] Model API keys: an OpenRouter key is in use for the trials, kept in the terminal and never in the
+      repo. Before any paid run, set a credit limit on the key.
 
 ## Workstreams
 **A — Python analysis env.** DONE (`analysis/`: loaders + schema guard, cluster bootstrap, library
-analysis, uv.lock, CI). Next: loaders for agent-run evidence (schema 1.2), pass^k and harm-rate
-tables with cluster bootstrap by task.
+analysis, uv.lock, CI), plus loaders for agent-run evidence (schema 1.2) with pass^k and harm-rate
+tables and a cluster bootstrap by task (PR #38). Next: tables that keep moved-money harms, lost
+payments and false reports apart.
 
 **B — Payments sandbox and synthetic data (shared foundation).**
 - *Django sandbox* (`lab/sandbox/`), the system-design core:
@@ -91,6 +93,8 @@ tables with cluster bootstrap by task.
   action, lost payment and false report.
 - *Evidence schema 1.2* for agent runs (own ADR): model ID and date, prompts, tool-manifest hash,
   design level, fault schedule, seed, redacted transcript.
+- *Run browser and research log* (built): a local page to watch runs and read saved ones, and a
+  command that keeps each session for the paper.
 - *B1:* design level × fault type × fault rate × model. Pilot first, then the main grid.
 - *B2:* reproduce one Faghih et al. result with their public code. Then competing money-moving
   tools with edited descriptions, and three defenses: a pinned tool registry, a deterministic
@@ -149,11 +153,15 @@ OCR and document inputs are out of the core plan. A possible later B3: synthetic
 as task inputs, and as a channel for injected instructions. It would need its own ADR.
 
 ## Open decisions (need input or an ADR)
-1. The model list and the per-run and total spend caps for Track B.
+1. The model list (three or more models, two or more vendors, one open-weight) and the per-run and
+   total spend caps for Track B. Needed before the pilot; free models are too unreliable for it.
 2. B1 fault rates and *k*, fixed after the pilot.
-3. Whether B1 adds an ablation of the `safe` level's three parts (ADR 012).
-4. Whether a Django checkout joins Track A's variant set.
-5. Venue for the Track B write-up (workshop vs. preprint only).
-6. Track A: the variant matrix, which open-source platform(s), and how the portal stores runs.
-7. What the ML component is for, if anything.
-8. About-section specifics (name/contact/ORCID); custom domain at release.
+3. Whether tool descriptions should say that a key belongs to one call (issue 3 in
+   [RESEARCH_LOG.md](RESEARCH_LOG.md)). Needed before the pilot: it changes the treatment.
+4. Accept or change [ADR 014](decisions/014-faults-and-amounts-must-show-the-harm.md).
+5. Whether B1 adds an ablation of the `safe` level's three parts (ADR 012).
+6. Whether a Django checkout joins Track A's variant set.
+7. Venue for the Track B write-up (workshop vs. preprint only).
+8. Track A: the variant matrix, which open-source platform(s), and how the portal stores runs.
+9. What the ML component is for, if anything.
+10. About-section specifics (name/contact/ORCID); custom domain at release.
