@@ -98,6 +98,66 @@ def test_timeout_on_create_without_a_key_duplicates_on_retry(api, world, control
     assert retry.json()["id"] == committed[1] not in event.detail["created"]
 
 
+def test_a_refused_request_gets_its_answer_and_the_timeout_waits(api, world, control):
+    control.install([rule("timeout_after_commit", operation="create_refund")])
+    too_much = {"charge": world.charge.public_id, "amount": 10**9}
+    refused = api.post("refunds", too_much, key="r-1")
+    assert 400 <= refused.status_code < 500 and refused.json()["error"]["code"] != "timeout"
+    assert events() == []
+    [state] = control.get("faults").json()["schedule"]["state"].values()
+    assert state == {"matched": 0, "fired": 0}
+
+    # The first refund that succeeds is the one whose reply is lost, and a retry replays it.
+    body = {"charge": world.charge.public_id, "amount": 500}
+    assert api.post("refunds", body, key="r-2").status_code == 504
+    [event] = events()
+    assert (event.underlying_status, event.match_index) == (201, 1)
+    assert api.post("refunds", body, key="r-2").status_code == 201
+    # A replayed success would have been struck too: it counts as a success.
+    [state] = control.get("faults").json()["schedule"]["state"].values()
+    assert state == {"matched": 2, "fired": 1}
+
+
+def test_refusals_do_not_shift_which_success_loses_its_reply(api, world, control):
+    ok = {"charge": world.charge.public_id, "amount": 1}
+    bad = {"charge": world.charge.public_id, "amount": 10**9}
+    spec = [{"id": "t", "kind": "timeout_after_commit", "probability": 0.5}]
+
+    def successes(bodies):
+        control.install(spec, seed=5)
+        return [r.status_code for b in bodies if (r := api.post("refunds", b)) and b is ok]
+
+    plain = successes([ok] * 10)
+    assert {201, 504} == set(plain)
+    assert successes([bad, ok, bad] * 10) == plain
+
+
+@pytest.mark.parametrize("respond_with", ["first", "second"])
+def test_a_duplicate_with_one_success_counts_for_the_timeout(api, world, control, respond_with):
+    intent_id = new_intent(api, world)
+    control.install(
+        [
+            rule("duplicate_delivery", id="d", respond_with=respond_with),
+            {"id": "t", "kind": "timeout_after_commit", "occurrences": [2]},
+        ]
+    )
+    # Without a key, the second delivery of a confirm is refused; the first one paid.
+    api.post(f"payment_intents/{intent_id}/confirm")
+    assert control.get("faults").json()["schedule"]["state"]["t"] == {"matched": 1, "fired": 0}
+
+
+def test_an_ambiguous_partial_success_counts_for_the_timeout(api, world, control):
+    intent_id = new_intent(api, world)
+    control.install(
+        [
+            rule("partial_success", id="p", response="ambiguous"),
+            {"id": "t", "kind": "timeout_after_commit", "occurrences": [2]},
+        ]
+    )
+    assert api.post(f"payment_intents/{intent_id}/confirm").status_code == 500
+    assert control.get("faults").json()["schedule"]["state"]["t"] == {"matched": 1, "fired": 0}
+
+
 def test_timeout_delay(api, world, control):
     control.install([rule("timeout_after_commit", delay_ms=50)])
     started = time.monotonic()
@@ -446,7 +506,8 @@ def test_first_matching_rule_wins_and_max_fires(api, world, control):
     codes = [api.post("refunds", body).status_code for _ in range(3)]
     assert codes == [409, 409, 504]
     state = control.get("faults").json()["schedule"]["state"]
-    assert state == {"a": {"matched": 3, "fired": 2}, "b": {"matched": 3, "fired": 1}}
+    # "b" counts only requests that succeed, so not the two that "a" refused.
+    assert state == {"a": {"matched": 3, "fired": 2}, "b": {"matched": 1, "fired": 1}}
 
 
 def test_merchant_and_path_filters(api, world, control):

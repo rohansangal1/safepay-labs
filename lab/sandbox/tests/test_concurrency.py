@@ -147,6 +147,26 @@ def test_fault_counters_are_shared_by_concurrent_requests(committed_world):
     assert services.check_ledger() == []
 
 
+def test_refusals_never_use_up_a_timeout_under_concurrency(committed_world):
+    """Refused and successful requests race. The first and third successes lose their answer,
+    whatever the refusals do."""
+    w = committed_world
+    rule = {"id": "t", "kind": "timeout_after_commit", "occurrences": [1, 3]}
+    engine.install({"seed": 1, "rules": [rule]})
+    responses = run_together(
+        lambda i: Api().post(
+            "refunds", {"charge": w.charge.public_id, "amount": 100 if i % 2 else 10**9}
+        )
+    )
+    refused = [r for i, r in enumerate(responses) if not i % 2]
+    assert all(400 <= r.status_code < 500 for r in refused)
+    won = sorted(r.status_code for i, r in enumerate(responses) if i % 2)
+    assert won == [201] * (len(won) - 2) + [504] * 2
+    assert sorted(FaultEvent.objects.values_list("match_index", flat=True)) == [1, 3]
+    assert engine.current().state == {"t": {"matched": len(won), "fired": 2}}
+    assert services.check_ledger() == []
+
+
 def test_concurrent_reads_consume_a_mask_without_errors(committed_world):
     """Masked reads lock the merchant's masks, so racing GETs each take one read and the last one
     deletes the mask instead of counting it below zero."""

@@ -183,6 +183,8 @@ uv run python -m piaslab.library_report   # → analysis/reports/library/ (git-i
   against PostgreSQL 17 and builds the compose image with an egress check.
   Milestone 42 (`feat/fault-object-ids`) records object ids for `partial_success` and
   `stale_conflict` too, so every fault kind is attributed per object.
+  `timeout_after_commit` skips refused requests (`fix/lost-reply-refused-requests`): they get their
+  real answer, aren't logged as faults and don't count for the rule.
 - **In flight:** reading notes and reproduction of Faghih et al. (milestone 31, `docs/reading/`);
   Google sign-in for the portal (`feat/portal-google-signin`).
 - **Next (Phase 2, Track B):**
